@@ -1,0 +1,36 @@
+# Compare two documents
+
+A web page for proofreaders. Add an original and a revised document and see every difference side by side.
+Everything runs in the browser, so the documents are never uploaded.
+
+- **Files:** Word (`.docx`), PDF with selectable text, and plain text, in any combination.
+- **Finds:** changed, added, deleted and moved text; numbers; punctuation; capital letters; spacing and
+  paragraph breaks; and, between two Word files, bold, italic, underline and strikethrough.
+- **Also compares:** automatic list numbers, tables, headers and footers, footnotes, endnotes and text boxes.
+- **Review:** step through with the arrows (or `J` / `K`), tick off with `C`, filter by type, choose what to
+  ignore, and download the list as a Word file.
+
+## Limits
+
+- Scanned PDFs have no text to read. Run text recognition (OCR) on them first.
+- Pictures, comments and filled-in PDF form fields are not compared. The page says so when it finds them.
+- Tracked changes in a Word file are read as if they were all accepted.
+- Old `.doc` files must be saved as `.docx` first.
+
+## Run it
+
+Browsers only load the page's modules from a web address, so opening `index.html` as a file does not work.
+
+    python3 -m http.server 8000
+
+Then open <http://localhost:8000>. The live version is at <https://tobirinchi-create.github.io/compare-documents/>.
+
+Tests for the comparison itself: `npm test` (Node 22 or later, nothing to install).
+
+## Files
+
+- `extract.js` reads each file into paragraphs
+- `compare.js` finds the differences
+- `app.js`, `index.html`, `styles.css` are the page
+- `report.js` writes the Word report
+- `vendor/` holds [PDF.js](https://github.com/mozilla/pdf.js) 6.5.438 and [JSZip](https://github.com/Stuk/jszip) 3.10.1

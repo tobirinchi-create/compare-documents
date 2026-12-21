@@ -1,0 +1,99 @@
+/* The two sides are a proofreader's red and blue pencils: red for the original, blue for the revision. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fff, #17171a); --ink: light-dark(#17171a, #ececee); --soft: light-dark(#5c5c64, #a5a5ae);
+  --line: light-dark(#dcdce0, #38383f); --panel: light-dark(#f4f4f5, #202024);
+  --red: #c8202b; --blue: #1b4fd1;
+  --red-ink: light-dark(#a8131e, #ff9a9a); --blue-ink: light-dark(#1746b8, #9dbcff);
+  --red-wash: light-dark(#ffdcdc, #58201f); --blue-wash: light-dark(#d8e4ff, #1d3566);
+  --move-wash: light-dark(#ece0fb, #43305f); --fmt: light-dark(#8a5a00, #e6b450);
+  --ui: "Schibsted Grotesk", system-ui, sans-serif; --text: Literata, Georgia, serif;
+}
+:root[data-theme=light] { color-scheme: light } :root[data-theme=dark] { color-scheme: dark }
+* { box-sizing: border-box; min-width: 0 }
+[hidden] { display: none !important }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 var(--ui); overflow-x: clip }
+button, select, summary { font: 500 15px/1.2 var(--ui); color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; min-height: 44px; padding: 0 14px; cursor: pointer }
+button:hover:not(:disabled), select:hover, summary:hover { border-color: currentColor }
+button:disabled { opacity: .45; cursor: default }
+button.main { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 700; padding: 0 28px }
+:focus-visible { outline: 3px solid var(--blue-ink); outline-offset: 2px }
+input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--blue); flex: none; margin: 0 }
+
+/* Start */
+#start { min-height: 100dvh; display: flex; flex-direction: column }
+#start header { padding: clamp(24px, 5vw, 56px) max(5vw, 16px) clamp(20px, 3vw, 36px) }
+h1 { font: 800 clamp(32px, 5vw, 52px)/1.05 var(--ui); margin: 0 0 12px; letter-spacing: -.02em; text-wrap: balance }
+#start header p { margin: 0; max-width: 62ch; color: var(--soft); font-size: 17px }
+.slots { flex: 1; display: grid; grid-template-columns: 1fr 1fr; min-height: 280px }
+.slot { position: relative; color: #fff; padding: clamp(20px, 5vw, 64px) max(5vw, 16px); display: flex; flex-direction: column; justify-content: flex-end; gap: 6px; cursor: pointer }
+.slot.a { background: var(--red) } .slot.b { background: var(--blue); padding-left: clamp(16px, 4vw, 48px) }
+.slot input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer }
+.slot b { font: 800 clamp(26px, 4.5vw, 48px)/1.05 var(--ui); letter-spacing: -.02em }
+.slot .file { font-size: 17px; overflow-wrap: anywhere }
+.slot.has .file { font-weight: 700 }
+.slot .err:not(:empty) { background: #fff; color: #7d0d16; padding: 8px 12px; border-radius: 6px; font-size: 15px }
+.slot.over, .slot:hover { box-shadow: inset 0 0 0 6px rgb(255 255 255 / .45) }
+.slot:focus-within { box-shadow: inset 0 0 0 6px #fff }
+.go { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 20px max(5vw, 16px) }
+
+/* Result */
+.bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; padding: 8px 16px; background: var(--bg); border-bottom: 1px solid var(--line) }
+.bar strong { font-size: 18px; margin-right: 6px }
+.step { display: flex; align-items: center; gap: 6px }
+.step #prev, .step #next { font-size: 24px; padding: 0 0 3px; width: 44px }
+#pos { min-width: 5.5em; text-align: center; font-variant-numeric: tabular-nums }
+.tick, .opts label { display: flex; gap: 8px; align-items: center; min-height: 44px; font-size: 15px; cursor: pointer }
+details { position: relative } summary { display: flex; align-items: center; list-style: none } summary::-webkit-details-marker { display: none }
+.opts { position: absolute; top: 48px; left: 0; width: 270px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px; box-shadow: 0 8px 24px rgb(0 0 0 / .18) }
+.tools { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line) }
+#again { margin-left: auto }
+.notes p { margin: 0; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 15px }
+.body { display: grid; grid-template-columns: minmax(0, 1fr) 340px; align-items: start }
+#showlist { display: none }
+.heads, .row { display: grid; grid-template-columns: 1fr 1fr }
+.heads > div { padding: 10px 16px; color: #fff; overflow-wrap: anywhere; font-size: 15px } .heads .a { background: var(--red) } .heads .b { background: var(--blue) }
+.row { font: 17px/1.6 var(--text); content-visibility: auto; contain-intrinsic-size: auto 80px }
+.row > div { padding: 6px 16px; overflow-wrap: break-word } .row > div + div { border-left: 1px solid var(--line) }
+.row p { margin: 0 0 6px; max-width: 70ch; white-space: pre-wrap } .row p.h { font-weight: 700; font-size: 19px; line-height: 1.35; margin-top: 10px }
+.row p.li { padding-left: 1.2em; position: relative } .row p.li::before { content: "•"; position: absolute; left: .2em }
+.row .pg { display: block; font: 500 13px/1.4 var(--ui); color: var(--soft) }
+.changed { background: var(--panel) }
+.only .row:not(.changed) { display: none }
+.sec { padding: 24px 16px 6px; font-weight: 700; border-top: 1px solid var(--line) }
+.same { padding: 40px 16px; font-size: 18px }
+i.b1 { font-style: normal; font-weight: 700 } .i1 { font-style: italic !important } i { font-style: normal }
+.u1 { text-decoration: underline } .s1 { text-decoration: line-through }
+.d { cursor: pointer; border-radius: 2px; padding-block: 1px; scroll-margin: 40vh }
+.a .d { background: var(--red-wash); color: var(--red-ink) } .b .d { background: var(--blue-wash); color: var(--blue-ink) }
+.a .d.moved, .b .d.moved { background: var(--move-wash); color: inherit }
+.a .d.formatting, .b .d.formatting { background: none; color: inherit; box-shadow: 0 2px 0 var(--fmt) }
+.a .focus { box-shadow: 0 2px 0 var(--red-ink) } .b .focus { box-shadow: 0 2px 0 var(--blue-ink) }
+.caret { padding-inline: 1px; font: 700 .85em/1 var(--ui) }
+.d.done { opacity: .5 } .d.off { all: unset }
+.a .d.cur.cur { background: var(--red); color: #fff; opacity: 1 } .b .d.cur.cur { background: var(--blue); color: #fff; opacity: 1 }
+.a .d.moved.cur.cur, .b .d.moved.cur.cur { background: #6d3fb0 }
+aside { position: sticky; top: 61px; height: calc(100dvh - 61px); overflow-y: auto; border-left: 1px solid var(--line); background: var(--bg) }
+#list { list-style: none; margin: 0; padding: 0 }
+#list li { display: flex; border-bottom: 1px solid var(--line); content-visibility: auto; contain-intrinsic-size: auto 84px }
+#list li.cur { background: var(--panel); box-shadow: inset 0 0 0 2px var(--ink) }
+#list button { flex: 1; text-align: left; border: 0; border-radius: 0; background: none; padding: 10px 4px 10px 16px; font-weight: 400; line-height: 1.4 }
+#list label { display: grid; place-items: center; width: 48px; cursor: pointer }
+#list small { display: block; font-size: 13px; color: var(--soft) }
+#list del, #list ins { text-decoration: none; font-family: var(--text); overflow-wrap: anywhere; display: block } #list del { color: var(--red-ink) } #list ins { color: var(--blue-ink) }
+#list li.done { opacity: .55 }
+@media (max-width: 1099px) {
+  .body { grid-template-columns: minmax(0, 1fr) }
+  #showlist { display: block }
+  aside { display: none }
+  .listing aside { display: block; position: fixed; top: var(--bar, 110px); bottom: 0; right: 0; width: min(360px, 100%); height: auto; z-index: 4; box-shadow: -8px 0 24px rgb(0 0 0 / .18) }
+}
+@media (max-width: 600px) {
+  .slots { grid-template-columns: 1fr } .slot { min-height: 150px } .slot.b { padding-left: 16px }
+  .bar, .tools { gap: 6px; padding: 6px 10px } .bar strong { flex: 1 } .step { width: 100%; order: 1 } #pos { flex: 1 }
+  #again { margin: 0 }
+  .bar button, .tools button, .tools select, summary { padding: 0 10px }
+  .row { font-size: 16px } .row > div { padding: 6px 10px }
+  .opts { width: 240px; left: auto; right: 0 }
+}
+@media (max-width: 440px) { .row { font-size: 15px } .row p.h { font-size: 16px } }

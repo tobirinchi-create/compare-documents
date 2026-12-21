@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Proofreading comparison</title>
+<meta name="claude:search" content="A tool for proofreaders that compares two documents. Add an original and a revised version as Word, PDF or text files and see every difference side by side, marked in red and blue, with a list to tick off and a report to download. Also known as a document diff, redline or compare tool.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,700;1,7..72,400;1,7..72,700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<main id="start">
+  <header>
+    <h1>Compare two documents</h1>
+    <p>Add both versions to see every difference, side by side. Word (.docx), PDF and text files work, in any combination. Your files stay on this device.</p>
+  </header>
+  <div class="slots">
+    <label class="slot a" id="slotA" for="fileA">
+      <input type="file" id="fileA" accept=".docx,.docm,.dotx,.pdf,.txt,.md">
+      <b>Original</b><span class="file" id="nameA">Choose a file or drop it here</span><span class="err" id="errA" role="alert"></span>
+    </label>
+    <label class="slot b" id="slotB" for="fileB">
+      <input type="file" id="fileB" accept=".docx,.docm,.dotx,.pdf,.txt,.md">
+      <b>Revised</b><span class="file" id="nameB">Choose a file or drop it here</span><span class="err" id="errB" role="alert"></span>
+    </label>
+  </div>
+  <div class="go">
+    <button id="compare" class="main" disabled>Compare</button>
+    <button id="swap" disabled>Swap sides</button>
+    <button id="sample">Try a sample</button>
+    <span id="status" role="status"></span>
+  </div>
+</main>
+
+<main id="result" hidden>
+  <div class="bar">
+    <strong id="count"></strong>
+    <div class="step">
+      <button id="prev" aria-label="Previous difference" title="Previous (K)">‹</button>
+      <span id="pos"></span>
+      <button id="next" aria-label="Next difference" title="Next (J)">›</button>
+      <button id="check" title="Mark as checked and go on (C)">Mark checked</button>
+    </div>
+    <button id="showlist" aria-expanded="false" aria-controls="side">List</button>
+  </div>
+  <div class="tools">
+    <select id="filter" aria-label="Which differences to show"></select>
+    <label class="tick"><input type="checkbox" id="only"> Only changed paragraphs</label>
+    <details id="optbox"><summary>Ignore…</summary><div class="opts" id="opts"></div></details>
+    <button id="report">Download report</button>
+    <button id="again">New comparison</button>
+  </div>
+  <div class="notes" id="notes"></div>
+  <div class="body">
+    <div class="docs">
+      <div class="heads"><div class="a"><b>Original</b> <span id="headA"></span></div><div class="b"><b>Revised</b> <span id="headB"></span></div></div>
+      <div id="rows"></div>
+    </div>
+    <aside id="side" aria-label="List of differences"><ol id="list"></ol></aside>
+  </div>
+</main>
+<script src="vendor/jszip.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
