@@ -3,7 +3,7 @@
 A web page for proofreaders. Add an original and a revised document and see every difference side by side.
 Everything runs in the browser, so the documents are never uploaded.
 
-- **Files:** Word (`.docx`), PDF with selectable text, and plain text, in any combination.
+- **Files:** Word (`.docx`), PDF, including scans in English, and plain text, in any combination.
 - **Finds:** changed, added, deleted and moved text; numbers; punctuation; capital letters; spacing and
   paragraph breaks; and, between two Word files, bold, italic, underline and strikethrough.
 - **Also compares:** automatic list numbers, tables, headers and footers, footnotes, endnotes and text boxes.
@@ -12,7 +12,8 @@ Everything runs in the browser, so the documents are never uploaded.
 
 ## Limits
 
-- Scanned PDFs have no text to read. Run text recognition (OCR) on them first.
+- Scanned pages are read with text recognition (OCR), which can misread characters. Check differences marked
+  "(scan)" against the page. Only English is included, and handwriting is not read.
 - Pictures, comments and filled-in PDF form fields are not compared. The page says so when it finds them.
 - Tracked changes in a Word file are read as if they were all accepted.
 - Old `.doc` files must be saved as `.docx` first.
@@ -30,7 +31,9 @@ Tests for the comparison itself: `npm test` (Node 22 or later, nothing to instal
 ## Files
 
 - `extract.js` reads each file into paragraphs
+- `ocr.js` reads scanned PDF pages, and loads only when there are any
 - `compare.js` finds the differences
 - `app.js`, `index.html`, `styles.css` are the page
 - `report.js` writes the Word report
-- `vendor/` holds [PDF.js](https://github.com/mozilla/pdf.js) 6.5.438 and [JSZip](https://github.com/Stuk/jszip) 3.10.1
+- `vendor/` holds [PDF.js](https://github.com/mozilla/pdf.js) 6.5.438 and [JSZip](https://github.com/Stuk/jszip) 3.10.1,
+  and [Tesseract.js](https://github.com/naptha/tesseract.js) 7.0.0 with its English data

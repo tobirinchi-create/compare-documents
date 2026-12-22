@@ -2,7 +2,7 @@
 // Everything runs in the browser: the files are never sent anywhere.
 //
 // extract(file, hints) resolves to { blocks, warnings, type, pages? }
-// Block: { text, sec, fmt?, group?, bullet?, heading?, pages?: [[offset, pageNumber], ...] }
+// Block: { text, sec, fmt?, group?, scan?, bullet?, heading?, pages?: [[offset, pageNumber], ...] }
 
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const SUPER_GAP = "\u200A"; // put before a raised number, so that "word¹" is not read as "word1"
@@ -373,33 +373,73 @@ async function readPdf(data, hints) {
   const lib = await loadPdfjs();
   let pdf;
   try {
-    pdf = await lib.getDocument({ data: new Uint8Array(data), isEvalSupported: false, verbosity: 0 }).promise;
+    pdf = await lib.getDocument({ data: new Uint8Array(data), isEvalSupported: false, verbosity: 0, wasmUrl: new URL("./vendor/wasm/", import.meta.url).href }).promise;
   } catch (e) {
     if (e?.name === "PasswordException") throw new ReadError("This PDF is password-protected. Save a copy without the password, then add it again.");
     if (e?.name === "InvalidPDFException") throw new ReadError("This PDF is damaged and can't be opened.");
     throw e;
   }
-  const pages = [], blank = [];
-  for (let n = 1; n <= pdf.numPages; n++) {
+  const pages = [], scans = [], total = pdf.numPages;
+  for (let n = 1; n <= total; n++) {
     const page = await pdf.getPage(n);
     const { items } = await page.getTextContent({ disableNormalization: true });
     const [, y0, , y1] = page.view;
     const lines = toLines(items);
-    if (!lines.length) blank.push(n);
+    // A scan can carry a little real text, such as a stamp or a page number.
+    const letters = lines.reduce((sum, l) => sum + l.text.length, 0);
+    if (!letters || letters < 200 && await isMostlyImage(lib, page)) scans.push(n);
     pages.push({ n, lines, top: y1, height: y1 - y0 });
     page.cleanup();
-    hints.onProgress?.(n / pdf.numPages);
+    hints.onProgress?.(`${Math.round(n / total * 100)}%`);
   }
-  const total = pdf.numPages, warnings = [];
+  const warnings = [];
   const fields = await pdf.getFieldObjects().catch(() => null);
+  let failed = false, read = [];
+  if (scans.length) {
+    try {
+      const { recognizePages } = await import("./ocr.js");
+      const found = await recognizePages(pdf, scans, done =>
+        hints.onProgress?.(`recognizing text on scanned pages, ${done} of ${scans.length} done`));
+      for (const [n, { lines, height }] of found) {
+        if (lines.length) { Object.assign(pages[n - 1], { lines, height, top: height }); read.push(n); }
+      }
+    } catch (e) { console.error(e); failed = true; }
+  }
   await pdf.loadingTask.destroy();
-  if (blank.length === total) throw new ReadError("This PDF has no readable text. It is probably a scan. Run text recognition (OCR) on it first, then add it again.");
-  if (blank.length) warnings.push(`Page${blank.length > 1 ? "s" : ""} ${listPages(blank)} ha${blank.length > 1 ? "ve" : "s"} no readable text (blank, or a scan), so nothing there was compared.`);
+  const unread = scans.filter(n => !read.includes(n));
+  if (!pages.some(p => p.lines.length)) {
+    throw new ReadError(failed
+      ? "This PDF is a scan, and text recognition could not be started in this browser. Try an up-to-date Chrome, Edge, Firefox or Safari."
+      : "This PDF is a scan or has no text, and no text could be recognized in it.");
+  }
+  read.sort((x, y) => x - y);
+  const many = ns => ns.length > 1;
+  if (read.length) warnings.push(`Page${many(read) ? "s" : ""} ${listPages(read)} ${many(read) ? "are scans" : "is a scan"}, read with text recognition (OCR, English). It can misread characters, so check differences there against the page itself.`);
+  if (unread.length) warnings.push(`Page${many(unread) ? "s" : ""} ${listPages(unread)} ha${many(unread) ? "ve" : "s"} ${failed ? "scanned text that could not be recognized" : "no text that could be recognized (blank, or only a picture)"}, so it may not have been compared.`);
   if (fields && Object.keys(fields).length) warnings.push("Has form fields. What is filled in there was not compared.");
 
   const margin = takeMargins(pages, total, hints.marginTexts || []);
   const blocks = pullNotes(toParagraphs(pages), hints.notes || []);
-  return { blocks: [...blocks, ...margin], warnings, type: "pdf", pages: total };
+  return { blocks: [...blocks, ...margin], warnings, type: "pdf", pages: total, scanned: read.length > 0 };
+}
+
+// Adds up the area that pictures cover, following the page's drawing commands.
+async function isMostlyImage(lib, page) {
+  const { fnArray, argsArray } = await page.getOperatorList();
+  const O = lib.OPS, images = [O.paintImageXObject, O.paintInlineImageXObject, O.paintImageMaskXObject];
+  const [x0, y0, x1, y1] = page.view, stack = [];
+  let scale = 1, covered = 0; // scale: how much the current transformation enlarges areas
+  const enlarge = m => { if (m) scale *= Math.abs(m[0] * m[3] - m[1] * m[2]); };
+  fnArray.forEach((fn, i) => {
+    const args = argsArray[i];
+    if (fn === O.save) stack.push(scale);
+    else if (fn === O.restore) scale = stack.pop() ?? 1;
+    else if (fn === O.transform) enlarge(args);
+    else if (fn === O.paintFormXObjectBegin) { stack.push(scale); enlarge(args?.[0]); }
+    else if (fn === O.paintFormXObjectEnd) scale = stack.pop() ?? 1;
+    else if (images.includes(fn)) covered += scale;
+  });
+  return covered > 0.4 * (x1 - x0) * (y1 - y0);
 }
 
 function listPages(ns) {
@@ -542,7 +582,7 @@ function toParagraphs(pages) {
       }
     }
     if (starts) {
-      block = { text: l.text, sec: "body", pages: [[0, p.n]], h: l.h };
+      block = { text: l.text, sec: "body", pages: [[0, p.n]], h: l.h, scan: l.scan };
       blocks.push(block);
     } else {
       const last = block.text[block.text.length - 1];
