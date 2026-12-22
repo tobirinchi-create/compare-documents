@@ -72,7 +72,7 @@ async function start() {
       const text = sec => other?.type === "word" ? other.blocks.filter(b => b.sec === sec).map(b => b.text) : [];
       read[side] = await extract(files[side], {
         marginTexts: text("margin"), notes: text("notes"),
-        onProgress: p => status(`Reading ${name}… ${Math.round(p * 100)}%`),
+        onProgress: p => status(`Reading ${name}: ${p}`),
       });
     } catch (e) {
       if (!(e instanceof ReadError)) console.error(e);
@@ -85,10 +85,12 @@ async function start() {
   docs = { A: { ...read.A, name: files.A.name }, B: { ...read.B, name: files.B.name } };
 
   const bothWord = docs.A.type === "word" && docs.B.type === "word", pdf = docs.A.type === "pdf" || docs.B.type === "pdf";
+  const scanned = docs.A.scanned || docs.B.scanned;
   $("opts").innerHTML = OPTIONS.filter(([id]) => id !== "ignoreFormatting" || bothWord)
-    .map(([id, label]) => `<label><input type="checkbox" id="${id}"${id === "ignoreSpacing" && pdf ? " checked" : ""}> ${esc(label)}</label>`).join("");
+    .map(([id, label]) => `<label><input type="checkbox" id="${id}"${id === "ignoreSpacing" && pdf || id === "ignoreQuotes" && scanned ? " checked" : ""}> ${esc(label)}</label>`).join("");
   const notes = ["A", "B"].flatMap(s => docs[s].warnings.map(w => `${docs[s].name}: ${w}`));
   if (pdf) notes.push("A PDF stores lines, not paragraphs, so spacing and paragraph breaks are ignored. You can turn that off under Ignore.");
+  if (scanned) notes.push("Quote and dash styles are ignored, because text recognition often confuses them.");
   if (!bothWord) notes.push("Bold, italic and underline are compared only between two Word files.");
   docs.notes = notes;
   $("notes").innerHTML = notes.map(n => `<p>${esc(n)}</p>`).join("");
@@ -202,11 +204,12 @@ function placeOf(side, it) {
   if (block.pages) return "page " + block.pages.filter(p => p[0] <= r.s).pop()[1];
   return "paragraph " + (r.b + 1);
 }
+const isScan = it => it.ra.some(r => result.a[r.b].scan) || it.rb.some(r => result.b[r.b].scan);
 function whereOf(it) {
   let a = placeOf("a", it), b = placeOf("b", it);
   if (it.partner !== undefined) { const p = result.items[it.partner]; a ||= placeOf("a", p); b ||= placeOf("b", p); }
   const text = !a || !b || a === b ? a || b : `${a} → ${b}`;
-  return text[0].toUpperCase() + text.slice(1);
+  return text[0].toUpperCase() + text.slice(1) + (isScan(it) ? " (scan)" : "");
 }
 
 function drawList() {
