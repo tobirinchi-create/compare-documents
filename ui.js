@@ -1,4 +1,5 @@
 // Small things that both tabs use.
+import { buildReport } from "./report.js";
 
 export const $ = id => document.getElementById(id);
 export const esc = s => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -35,6 +36,23 @@ export function setUpSaving(buttons) {
     for (const b of buttons) b.hidden = false;
   });
 }
-export async function saveFile(name, blob) {
-  try { await save(name, blob); } catch (e) { console.warn("The report was not saved", e); }
+// Makes a report menu work. `read` returns the report's content; its title is also the file name.
+export function reportMenu(menu, read) {
+  const error = menu.querySelector(".err"), buttons = [...menu.querySelectorAll("button")];
+  menu.addEventListener("click", async e => {
+    const format = e.target.dataset.format;
+    if (!format) return;
+    error.textContent = "";
+    for (const b of buttons) b.disabled = true;
+    try {
+      const report = read(), blob = await buildReport(report, format);
+      menu.open = false;
+      try { await save(`${report.title}.${format}`, blob); } catch (e) { console.warn("The report was not saved", e); }
+    } catch (e) {
+      console.error(e);
+      error.textContent = "The report could not be made. Check your connection, or try another format.";
+    } finally { for (const b of buttons) b.disabled = false; }
+  });
+  addEventListener("click", e => { if (!menu.contains(e.target)) menu.open = false; });
+  addEventListener("keydown", e => { if (e.key === "Escape") menu.open = false; });
 }

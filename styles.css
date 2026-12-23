@@ -53,6 +53,10 @@ h1 { font: 800 clamp(32px, 5vw, 52px)/1.05 var(--ui); margin: 0 0 12px; letter-s
 .tick, .opts label { display: flex; gap: 8px; align-items: center; min-height: 44px; font-size: 15px; cursor: pointer }
 details { position: relative } summary { display: flex; align-items: center; list-style: none } summary::-webkit-details-marker { display: none }
 .opts { position: absolute; z-index: 4; top: 48px; left: 0; width: 270px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px; box-shadow: 0 8px 24px rgb(0 0 0 / .18) }
+.menu .opts { width: 180px; padding: 6px }
+.menu .opts button { display: block; width: 100%; text-align: left; border-color: transparent }
+.menu .opts button:hover:not(:disabled) { background: var(--panel); border-color: transparent }
+.menu .err { margin: 4px 8px; font-size: 14px; color: var(--red-ink) } .menu .err:empty { display: none }
 .tools { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line) }
 .again { margin-left: auto }
 .notes p { margin: 0; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 15px }
@@ -132,6 +136,6 @@ aside { position: sticky; top: 61px; height: calc(100dvh - 61px); overflow-y: au
   .again { margin: 0 }
   .bar button, .tools button, .tools select, summary { padding: 0 10px }
   .row { font-size: 16px } .row > div { padding: 6px 10px }
-  .opts { width: 240px; left: auto; right: 0 }
+  .opts { width: 240px; left: auto; right: 0 } .menu .opts { left: 0; right: auto }
 }
 @media (max-width: 440px) { .row { font-size: 15px } .row p.h { font-size: 16px } }

@@ -1,9 +1,8 @@
 import { extract, ReadError } from "./extract.js";
 import { compareDocuments } from "./compare.js";
 import { formatProps } from "./formats.js";
-import { buildReport } from "./report.js";
 import { sampleA, sampleB } from "./sample.js";
-import { $, esc, plural, hash, acceptFiles, loadTicks, saveTicks, setUpSaving, saveFile } from "./ui.js";
+import { $, esc, plural, hash, acceptFiles, loadTicks, saveTicks, setUpSaving, reportMenu } from "./ui.js";
 import "./editsview.js";
 
 const nextFrame = () => new Promise(r => setTimeout(r, 30));
@@ -333,9 +332,9 @@ $("again").addEventListener("click", () => {
 // ---------- Report ----------
 
 setUpSaving([$("report"), $("eReport")]);
-$("report").addEventListener("click", async () => {
+reportMenu($("report"), () => {
   const filter = $("filter");
-  const blob = await buildReport({
+  return {
     title: "List of differences", columns: ["No.", "Difference", "Where", "Original", "Revised", "Checked"],
     lines: [`Original: ${docs.A.name}`, `Revised: ${docs.B.name}`, new Date().toLocaleString(), ...docs.notes,
       ...(filter.value ? [`Shows only: ${filter.selectedOptions[0].textContent}`] : []),
@@ -344,6 +343,5 @@ $("report").addEventListener("click", async () => {
       no: i + 1, type: typeOf(it), where: whereOf(it), checked: checked.has(it.key),
       before: it.ta, after: it.tb || (it.partner !== undefined ? it.ta : ""),
     })),
-  });
-  await saveFile("List of differences.docx", blob);
+  };
 });

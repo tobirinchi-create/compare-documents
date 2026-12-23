@@ -52,7 +52,7 @@
     <select id="filter" aria-label="Which differences to show"></select>
     <label class="tick"><input type="checkbox" id="only"> Only changed paragraphs</label>
     <details id="optbox"><summary>Ignore…</summary><div class="opts" id="opts"></div></details>
-    <button id="report">Download report</button>
+    <details id="report" class="menu"><summary>Download report…</summary><div class="opts"><button data-format="xlsx">Excel</button><button data-format="pdf">PDF</button><button data-format="docx">Word</button><p class="err" role="alert"></p></div></details>
     <button id="again" class="again">New comparison</button>
   </div>
   <div class="notes" id="notes"></div>
@@ -98,7 +98,7 @@
   </div>
   <div class="tools">
     <select id="eFilter" aria-label="Which edits to show"></select>
-    <button id="eReport">Download report</button>
+    <details id="eReport" class="menu"><summary>Download report…</summary><div class="opts"><button data-format="xlsx">Excel</button><button data-format="pdf">PDF</button><button data-format="docx">Word</button><p class="err" role="alert"></p></div></details>
     <button id="eAgain" class="again">New document</button>
   </div>
   <div class="notes" id="eNotes"></div>
