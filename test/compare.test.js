@@ -64,6 +64,10 @@ test("the same font change in many whole paragraphs is listed once", () => {
   const { items } = compareDocuments(make("Calibri"), b);
   assert.deepEqual(items.map(i => [i.cat, i.note ?? i.tb, i.count]), [["font", "Font: Calibri → Arial", 3], ["wording", "nine", undefined]]);
 });
+test("the order of headers and footers does not matter", () => {
+  const m = (...texts) => texts.map(text => ({ text, sec: "margin" }));
+  assert.equal(compareDocuments(m("Odd page", "Even page"), m("Even page", "Odd page")).items.length, 0);
+});
 test("alignment", () => {
   const one = (...align) => [{ text: "A heading", sec: "body", layout: { align } }];
   assert.deepEqual(compareDocuments(one("left"), one("center")).items.map(i => [i.cat, i.note, i.ta, i.tb]), [["layout", "Alignment", "Left", "Centered"]]);

@@ -182,6 +182,7 @@ function readStyles(root) {
     map.set(id, {
       based: val(kid(s, "basedOn")), run: readRunProps(kid(s, "rPr")), par: readParagraphProps(pPr),
       numId: val(kid(numPr, "numId")), ilvl: val(kid(numPr, "ilvl")),
+      parts: new Map(kids(s, "tblStylePr").map(t => [val(t, "type"), readRunProps(kid(t, "rPr"))])),
       heading: /^(heading \d|title)$/i.test(val(kid(s, "name")) || ""),
     });
     if (val(s, "default") === "1" || val(s, "default") === "true") defaults[type] = id;
@@ -197,6 +198,11 @@ function readStyles(root) {
       return cache.get(id);
     },
     base,
+    // What a table's style says about the text of one cell: the whole table first, then special rows and columns.
+    cell(id, places) {
+      const c = chain(id).reverse();
+      return Object.assign({}, ...c.map(s => s.run), ...places.flatMap(p => c.map(s => s.parts.get(p) || {})));
+    },
     paragraph: id => Object.assign({}, baseLayout, ...chain(id).reverse().map(s => s.par)),
     num(id) {
       const c = chain(id), n = c.find(s => s.numId != null);
@@ -270,6 +276,7 @@ function formatNumber(n, fmt) {
 
 function readBlocks(container, sec, ctx) {
   const out = [];
+  let cellRun = null; // inside a styled table: gives the style's text properties for a cell
   let row = 0; // a table inside a table cell belongs to the outer row
   const walk = node => {
     for (const c of node?.children || []) {
@@ -281,14 +288,34 @@ function readBlocks(container, sec, ctx) {
           if (!row) { row = ++ctx.rows.n; walk(c); row = 0; } else walk(c);
           break;
         case "AlternateContent": walk(kid(c, "Choice") || kid(c, "Fallback")); break;
-        case "tbl": case "tc": case "sdt": case "sdtContent": case "customXml": case "ins": case "moveTo": walk(c); break;
+        case "tbl": table(c); break;
+        case "tc": case "sdt": case "sdtContent": case "customXml": case "ins": case "moveTo": walk(c); break;
       }
     }
   };
 
+  function table(tbl) {
+    const outer = cellRun, tblPr = kid(tbl, "tblPr"), style = val(kid(tblPr, "tblStyle")), look = kid(tblPr, "tblLook");
+    if (!style) { walk(tbl); return; }
+    const bits = parseInt(val(look) || "0", 16);
+    const uses = (name, bit) => val(look, name) != null ? ["1", "true", "on"].includes(val(look, name)) : !!(bits & bit);
+    const rows = kids(tbl, "tr");
+    cellRun = tc => {
+      const tr = closest(tc, "tr"), r = rows.indexOf(tr), cells = kids(tr, "tc"), n = cells.indexOf(tc), places = [];
+      if (n === 0 && uses("firstColumn", 0x80)) places.push("firstCol");
+      if (n === cells.length - 1 && uses("lastColumn", 0x100)) places.push("lastCol");
+      if (r === 0 && uses("firstRow", 0x20)) places.push("firstRow");
+      if (r === rows.length - 1 && uses("lastRow", 0x40)) places.push("lastRow");
+      return ctx.styles.cell(style, places);
+    };
+    walk(tbl);
+    cellRun = outer;
+  }
+
   function paragraph(p) {
     const pPr = kid(p, "pPr"), styleId = val(kid(pPr, "pStyle")) || ctx.styles.defaultParagraph;
-    const pRun = { ...ctx.styles.base, ...ctx.styles.run(styleId) };
+    const tc = cellRun && closest(p, "tc");
+    const pRun = { ...ctx.styles.base, ...(tc ? cellRun(tc) : {}), ...ctx.styles.run(styleId) };
     const boxes = [], fields = [];
     let text = "", fmt = "";
     const pages = ctx.page.known ? [[0, ctx.page.n]] : undefined;
@@ -449,19 +476,29 @@ async function readPdf(data, hints) {
   }
   const warnings = [];
   const fields = await pdf.getFieldObjects().catch(() => null);
-  let failed = false, read = [];
+  let failed = false;
+  const read = [], whole = []; // scanned pages that gave more text, and those that held it all already
   if (scans.length) {
     try {
       const { recognizePages } = await import("./ocr.js");
       const found = await recognizePages(pdf, scans, done =>
         hints.onProgress?.(`recognizing text on scanned pages, ${done} of ${scans.length} done`));
       for (const [n, { lines, height }] of found) {
-        if (lines.length) { Object.assign(pages[n - 1], { lines, height, top: height }); read.push(n); }
+        if (!lines.length) continue;
+        const page = pages[n - 1], real = page.lines;
+        // Text that the page really contains is exact, so it wins over what was recognized in the same place.
+        const covered = l => real.some(r => Math.abs(r.y - l.y) < Math.max(r.h, l.h) * 0.7
+          && Math.min(r.right, l.right) - Math.max(r.x, l.x) > 0.5 * Math.min(r.right - r.x, l.right - l.x));
+        const extra = lines.filter(l => !covered(l));
+        if (!extra.length) { whole.push(n); continue; }
+        page.lines = real.length ? [...real, ...extra].sort((a, b) => b.y - a.y) : extra;
+        if (!real.length) page.top = page.height = height;
+        read.push(n);
       }
     } catch (e) { console.error(e); failed = true; }
   }
   await pdf.loadingTask.destroy();
-  const unread = scans.filter(n => !read.includes(n));
+  const unread = scans.filter(n => !read.includes(n) && !whole.includes(n));
   if (!pages.some(p => p.lines.length)) {
     throw new ReadError(failed
       ? "This PDF is a scan, and text recognition could not be started in this browser. Try an up-to-date Chrome, Edge, Firefox or Safari."
@@ -554,7 +591,7 @@ function toLines(items, looks = new Map()) {
       if ((raised && /^\d/.test(str) || lowered) && !sep) sep = SUPER_GAP;
       if (/\s$/.test(cur.text) || /^\s/.test(str)) sep = sep === "\t" ? "\t" : "";
       cur.text += sep + str;
-      cur.fmt += look(raised).repeat(sep.length + str.length);
+      cur.fmt += look(h < cur.h * 0.8).repeat(sep.length + str.length);
       cur.right = Math.max(cur.right, x + w);
       if (h > cur.h) { cur.h = h; cur.y = y; }
       cur.items++;
@@ -587,7 +624,7 @@ function takeMargins(pages, total, known) {
   }
   const out = { top: [], bottom: [] };
   for (const { zone, key, hits } of groups.values()) {
-    const isKnown = knownMasks.has(key);
+    const isKnown = hits[0].l.text.split("\t").every(part => knownMasks.has(mask(part))) || knownMasks.has(key);
     // A number that goes up with the page is a page number, shown as #. Any other number, even one
     // page number out of step with the rest, is left as it is.
     const numbers = hits.map(h => h.l.text.match(/\d+/g)?.map(Number) || []);
@@ -613,6 +650,7 @@ function takeMargins(pages, total, known) {
     for (const [text, same] of byText) {
       const onPages = new Set(same.map(h => h.p.n)).size;
       if (!isKnown && !(onPages >= 2 && onPages >= Math.min(3, total * 0.4))) continue;
+      if (same.every(h => h.p.lines.length === 1)) continue; // the only text on its pages is not a header
       out[zone].push({ text, sec: "margin", fmt: text === same[0].l.text ? same[0].l.fmt : undefined, pages: [[0, same[0].p.n]] });
       for (const { p, l } of same) p.lines.splice(p.lines.indexOf(l), 1);
     }
@@ -642,6 +680,10 @@ function pullNotes(blocks, notes) {
   return [...blocks, ...pulled];
 }
 
+// Two lines that share neither their left edge, middle nor right edge are not set in one paragraph.
+const elsewhere = (p, l) => Math.abs(p.x - l.x) > 4 * l.h && Math.abs(p.right - l.right) > l.h
+  && Math.abs(p.x + p.right - l.x - l.right) > 2 * l.h;
+
 function toParagraphs(pages) {
   const blocks = [];
   let block = null, prev = null;
@@ -658,7 +700,7 @@ function toParagraphs(pages) {
     if (block) {
       const sizeChanged = Math.abs(prev.h - l.h) > 0.08 * Math.max(prev.h, l.h);
       const table = prev.text.includes("\t") || l.text.includes("\t");
-      if (sizeChanged || table || l.turned || LIST_START.test(l.text + " ")) starts = true;
+      if (sizeChanged || table || l.turned || !l.scan !== !prev.scan || elsewhere(prev, l) || LIST_START.test(l.text + " ")) starts = true;
       else if (firstOnPage || l.y >= prev.y - 1) starts = ends(prev.text) || !/^[\p{Ll}\d(]/u.test(l.text);
       else {
         // Would the first word of this line have fitted on the previous one? Then a new paragraph was meant.
@@ -706,7 +748,11 @@ function toParagraphs(pages) {
 function inferAlignment(blocks) {
   const lines = blocks.filter(b => !b.scan).flatMap(b => b.lines).filter(l => !l.odd);
   const at = (values, share) => values.sort((x, y) => x - y)[Math.floor((values.length - 1) * share)];
-  const left = at(lines.map(l => l.x), 0.02), right = at(lines.map(l => l.right), 0.98), width = right - left;
+  const left = at(lines.map(l => l.x), 0.02);
+  // The right margin shows only where enough lines reach it. Otherwise it is taken to equal the left one.
+  let right = at(lines.map(l => l.right), 0.98);
+  if (lines.length && lines.filter(l => right - l.right < 3).length < 5) right = Math.max(right, 2 * lines[0].middle - left);
+  const width = right - left;
   for (const b of blocks) {
     const ls = b.lines;
     delete b.lines;

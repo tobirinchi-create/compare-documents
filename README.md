@@ -20,7 +20,7 @@ Everything runs in the browser, so the documents are never uploaded.
 - A PDF does not store everything a Word file does. With a PDF on either side, only font, size, bold, italic and
   alignment are compared, and alignment is worked out from the lines, so it is left out where it is unclear.
   Scans and text files have no formatting to compare.
-- Formatting that comes from a Word table style is not read.
+- From a Word table style, only the text of the whole table and of its first and last rows and columns is read.
 - Pictures, comments and filled-in PDF form fields are not compared. The page says so when it finds them.
 - Tracked changes in a Word file are read as if they were all accepted.
 - Old `.doc` files must be saved as `.docx` first.
