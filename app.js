@@ -3,10 +3,9 @@ import { compareDocuments } from "./compare.js";
 import { formatProps } from "./formats.js";
 import { buildReport } from "./report.js";
 import { sampleA, sampleB } from "./sample.js";
+import { $, esc, plural, hash, acceptFiles, loadTicks, saveTicks, setUpSaving, saveFile } from "./ui.js";
+import "./editsview.js";
 
-const $ = id => document.getElementById(id);
-const esc = s => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 const nextFrame = () => new Promise(r => setTimeout(r, 30));
 
 const CATEGORIES = {
@@ -27,6 +26,19 @@ let shown = [];       // items that pass the filter, in reading order
 let current = -1;     // index into shown
 let checked = new Set(), storeKey = "";
 
+// ---------- Tabs ----------
+
+// The address keeps the tab, so a link to #edits opens "Find edits".
+function showTab() {
+  const edits = location.hash === "#edits";
+  $("compareTab").hidden = edits; $("editsTab").hidden = !edits;
+  for (const [id, on] of [["tabCompare", !edits], ["tabEdits", edits]]) {
+    if (on) $(id).setAttribute("aria-current", "page"); else $(id).removeAttribute("aria-current");
+  }
+}
+addEventListener("hashchange", showTab);
+showTab();
+
 // ---------- Choosing files ----------
 
 function setFile(side, file) {
@@ -38,14 +50,8 @@ function setFile(side, file) {
   $("swap").disabled = !(files.A || files.B);
 }
 for (const side of ["A", "B"]) {
-  const slot = $("slot" + side), input = $("file" + side);
-  input.addEventListener("change", () => { if (input.files[0]) setFile(side, input.files[0]); input.value = ""; });
-  slot.addEventListener("dragover", e => { e.preventDefault(); slot.classList.add("over"); });
-  slot.addEventListener("dragleave", () => slot.classList.remove("over"));
-  slot.addEventListener("drop", e => {
-    e.preventDefault(); slot.classList.remove("over");
-    const f = [...e.dataTransfer.files];
-    if (f.length > 1) { setFile("A", f[0]); setFile("B", f[1]); } else if (f[0]) setFile(side, f[0]);
+  acceptFiles($("slot" + side), $("file" + side), f => {
+    if (f.length > 1) { setFile("A", f[0]); setFile("B", f[1]); } else setFile(side, f[0]);
   });
 }
 // A file dropped beside the two areas must not make the browser leave the page.
@@ -101,7 +107,7 @@ async function start() {
   $("headA").textContent = docs.A.name; $("headB").textContent = docs.B.name;
 
   storeKey = "compare:" + hash(JSON.stringify([docs.A.blocks, docs.B.blocks].map(d => d.map(b => b.text))));
-  try { checked = new Set(JSON.parse(localStorage.getItem(storeKey)) || []); } catch { checked = new Set(); }
+  checked = loadTicks(storeKey);
 
   status("Comparing…");
   await nextFrame();
@@ -112,8 +118,6 @@ async function start() {
   scrollTo(0, 0);
   if (shown.length) go(0);
 }
-
-function hash(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 ^ s.charCodeAt(i)) >>> 0; return h.toString(36) + s.length.toString(36); }
 
 // ---------- Showing the comparison ----------
 
@@ -263,7 +267,7 @@ function go(i, scroll = true) {
   if (!shown.length) return;
   current = (i + shown.length) % shown.length;
   const it = shown[current];
-  for (const el of document.querySelectorAll(".cur")) el.classList.remove("cur");
+  for (const el of $("result").querySelectorAll(".cur")) el.classList.remove("cur");
   const spots = [...$("rows").querySelectorAll(`[data-d~="${it.id}"]${it.partner !== undefined ? `, [data-d~="${it.partner}"]` : ""}`)];
   spots.forEach(el => el.classList.add("cur"));
   const li = $("list").children[current];
@@ -275,7 +279,7 @@ function go(i, scroll = true) {
 
 function toggle(it) {
   if (!checked.delete(it.key)) checked.add(it.key);
-  try { localStorage.setItem(storeKey, JSON.stringify([...checked])); } catch { /* ticks then last until the page is closed */ }
+  saveTicks(storeKey, checked);
   drawChecks();
 }
 function checkCurrent() {
@@ -307,7 +311,7 @@ $("rows").addEventListener("click", e => {
   }
 });
 function listing(on) {
-  $("result").style.setProperty("--bar", document.querySelector(".bar").getBoundingClientRect().bottom + "px");
+  $("result").style.setProperty("--bar", $("result").querySelector(".bar").getBoundingClientRect().bottom + "px");
   $("result").classList.toggle("listing", on);
   $("showlist").setAttribute("aria-expanded", on);
 }
@@ -315,7 +319,7 @@ $("showlist").addEventListener("click", () => listing(!$("result").classList.con
 addEventListener("click", e => { if (!$("optbox").contains(e.target)) $("optbox").open = false; });
 addEventListener("keydown", e => {
   if (e.key === "Escape") { listing(false); $("optbox").open = false; }
-  if ($("result").hidden || e.ctrlKey || e.metaKey || e.altKey || e.target.matches("select")) return;
+  if ($("result").hidden || $("compareTab").hidden || e.ctrlKey || e.metaKey || e.altKey || e.target.matches("select")) return;
   const k = e.key.toLowerCase();
   if (k === "j") go(current + 1); else if (k === "k") go(current < 0 ? -1 : current - 1); else if (k === "c") checkCurrent();
 });
@@ -328,25 +332,12 @@ $("again").addEventListener("click", () => {
 
 // ---------- Report ----------
 
-// On claude.ai a page may not start a download itself; the host offers a way to save instead.
-let save = async (name, blob) => {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = name; a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-};
-if (window.claude?.use) {
-  $("report").hidden = true;
-  window.claude.use("downloads").then(d => {
-    if (!d) return;
-    save = (filename, data) => d.save({ filename, data });
-    $("report").hidden = false;
-  });
-}
+setUpSaving([$("report"), $("eReport")]);
 $("report").addEventListener("click", async () => {
   const filter = $("filter");
   const blob = await buildReport({
-    nameA: docs.A.name, nameB: docs.B.name, date: new Date().toLocaleString(),
-    notes: [...docs.notes,
+    title: "List of differences", columns: ["No.", "Difference", "Where", "Original", "Revised", "Checked"],
+    lines: [`Original: ${docs.A.name}`, `Revised: ${docs.B.name}`, new Date().toLocaleString(), ...docs.notes,
       ...(filter.value ? [`Shows only: ${filter.selectedOptions[0].textContent}`] : []),
       ...OPTIONS.filter(([id]) => $(id)?.checked).map(([, label]) => `Ignored: ${label}`)],
     rows: shown.map((it, i) => ({
@@ -354,6 +345,5 @@ $("report").addEventListener("click", async () => {
       before: it.ta, after: it.tb || (it.partner !== undefined ? it.ta : ""),
     })),
   });
-  try { await save("List of differences.docx", blob); }
-  catch (e) { console.warn("The report was not saved", e); }
+  await saveFile("List of differences.docx", blob);
 });

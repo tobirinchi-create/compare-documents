@@ -1,7 +1,10 @@
 # Compare two documents
 
 A web page for proofreaders. Add an original and a revised document and see every difference side by side.
+A second tab, "Find edits in one document", lists the edits that are already marked in a single file.
 Everything runs in the browser, so the documents are never uploaded.
+
+## Compare two documents
 
 - **Files:** Word (`.docx`), PDF, including scans in English, and plain text, in any combination.
 - **Finds:** changed, added, deleted and moved text; numbers; punctuation; capital letters; spacing and
@@ -13,7 +16,22 @@ Everything runs in the browser, so the documents are never uploaded.
 - **Review:** step through with the arrows (or `J` / `K`), tick off with `C`, filter by type, choose what to
   ignore, and download the list as a Word file.
 
-## Limits
+## Find edits in one document
+
+- **Word:** tracked additions, deletions, moves and formatting changes, paragraph breaks, comments with their
+  replies, highlighting, and text that was struck out or underlined in color by hand.
+- **PDF markups:** strikeouts, inserted and replaced text, highlights, underlines, notes, text boxes (with the place
+  their arrow points to), shapes, stamps, replies.
+- **PDF redlines that are printed into the page,** as when Word saves tracked changes to PDF: struck-out text, colored
+  underlined text, "Commented [AB1]" balloons with the text they belong to, and change bars beside lines where no
+  edit was recognized.
+- The document is shown with each edit outlined. Step, tick off, filter and download work as in the other tab.
+
+Printed redlines are recognized by how they look. Colored text that is neither struck out nor underlined is not
+listed, because headings look the same. Marks on scanned pages are not found; the page says which pages are scans.
+Tracked changes to table and page settings are counted but not listed.
+
+## Limits of the comparison
 
 - Scanned pages are read with text recognition (OCR), which can misread characters. Check differences marked
   "(scan)" against the page. Only English is included, and handwriting is not read.
@@ -33,15 +51,16 @@ Browsers only load the page's modules from a web address, so opening `index.html
 
 Then open <http://localhost:8000>. The live version is at <https://tobirinchi-create.github.io/compare-documents/>.
 
-Tests for the comparison itself: `npm test` (Node 22 or later, nothing to install).
+Tests for the comparison and for finding edits: `npm test` (Node 22 or later, nothing to install).
 
 ## Files
 
 - `extract.js` reads each file into paragraphs
 - `ocr.js` reads scanned PDF pages, and loads only when there are any
 - `compare.js` finds the differences
+- `edits.js` lists the edits marked in one document, and `pdfmarks.js` finds those in a PDF
 - `formats.js` says which properties of text and paragraphs are compared, and how they are worded
-- `app.js`, `index.html`, `styles.css` are the page
+- `app.js`, `index.html`, `styles.css` are the page, `editsview.js` its second tab, `ui.js` what both tabs share
 - `report.js` writes the Word report
 - `vendor/` holds [PDF.js](https://github.com/mozilla/pdf.js) 6.5.438 and [JSZip](https://github.com/Stuk/jszip) 3.10.1,
   and [Tesseract.js](https://github.com/naptha/tesseract.js) 7.0.0 with its English data
