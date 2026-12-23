@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { formatCode } from "../formats.js";
 import { compareDocuments, align } from "../compare.js";
 
 const doc = (...texts) => texts.map(text => ({ text, sec: "body" }));
@@ -42,12 +43,32 @@ test("a moved paragraph is reported as moved", () => {
 test("line-end hyphens follow the spelling used elsewhere", () => {
   assert.deepEqual(run("a compar-\uE000ison of well-\uE000known texts", "a comparison of well-known texts"), []);
 });
+const looks = (props, n) => formatCode(props).repeat(n);
 test("formatting changes", () => {
-  const a = [{ text: "This is final now", sec: "body", fmt: "00000000000000000" }];
-  const b = [{ text: "This is final now", sec: "body", fmt: "00000000111110000" }];
+  const plain = { b: false, font: "Arial", size: 11 };
+  const a = [{ text: "This is final now", sec: "body", fmt: looks(plain, 17) }];
+  const b = [{ text: "This is final now", sec: "body", fmt: looks(plain, 8) + looks({ ...plain, b: true, size: 12 }, 5) + looks(plain, 4) }];
   const { items } = compareDocuments(a, b);
-  assert.deepEqual(items.map(i => [i.cat, i.note, i.ta]), [["formatting", "Bold added", "final"]]);
-  assert.equal(compareDocuments(a, b, { ignoreFormatting: true }).items.length, 0);
+  assert.deepEqual(items.map(i => [i.cat, i.note, i.ta]), [["formatting", "Bold added", "final"], ["font", "Size: 11 pt → 12 pt", "final"]]);
+  assert.equal(compareDocuments(a, b, { ignoreFormatting: true, ignoreFont: true }).items.length, 0);
+});
+test("a look that one file does not tell is not reported", () => {
+  const a = [{ text: "Same words", sec: "body", fmt: looks({ b: false, u: true, color: "#ff0000" }, 10) }];
+  const b = [{ text: "Same words", sec: "body", fmt: looks({ b: false }, 10) }];
+  assert.equal(compareDocuments(a, b).items.length, 0);
+});
+test("the same font change in many whole paragraphs is listed once", () => {
+  const make = font => ["One two three.", "Four five.", "Six seven."].map(text => ({ text, sec: "body", fmt: looks({ font }, text.length) }));
+  const b = make("Arial");
+  b[1].text = "Four nine.";
+  const { items } = compareDocuments(make("Calibri"), b);
+  assert.deepEqual(items.map(i => [i.cat, i.note ?? i.tb, i.count]), [["font", "Font: Calibri → Arial", 3], ["wording", "nine", undefined]]);
+});
+test("alignment", () => {
+  const one = (...align) => [{ text: "A heading", sec: "body", layout: { align } }];
+  assert.deepEqual(compareDocuments(one("left"), one("center")).items.map(i => [i.cat, i.note, i.ta, i.tb]), [["layout", "Alignment", "Left", "Centered"]]);
+  assert.equal(compareDocuments(one("justify"), one("left", "justify")).items.length, 0);
+  assert.equal(compareDocuments(one("left"), one("center"), { ignoreLayout: true }).items.length, 0);
 });
 
 // The promise a proofreader relies on: whatever is not reported really is the same.
