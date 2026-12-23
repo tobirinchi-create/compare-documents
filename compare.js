@@ -70,6 +70,16 @@ export function resolveHyphens(docs) {
   }));
 }
 
+// Headers and footers have no order of their own (first page, odd pages, even pages), and files list
+// them differently. Puts those of b that also occur in a in the same order as there.
+function matchMarginOrder(a, b) {
+  const order = new Map(a.filter(x => x.sec === "margin").map((x, i) => [x.text, i]));
+  const mine = b.filter(x => x.sec === "margin");
+  let last = -1;
+  const place = new Map(mine.map(x => [x, last = order.get(x.text) ?? last]));
+  return [...b.filter(x => x.sec !== "margin"), ...mine.sort((x, y) => place.get(x) - place.get(y))];
+}
+
 // ---------- Alignment ----------
 
 // Returns match[i] = index in b of the token that a[i] corresponds to, or -1.
@@ -301,7 +311,7 @@ function letterFocus(ra, rb, ta, tb) {
  */
 export function compareDocuments(aBlocks, bBlocks, options = {}) {
   const bySection = list => SECTIONS.flatMap(s => list.filter(b => b.sec === s));
-  const [a, b] = resolveHyphens([bySection(aBlocks), bySection(bBlocks)]);
+  const [a, b] = resolveHyphens([bySection(aBlocks), bySection(matchMarginOrder(aBlocks, bBlocks))]);
   const rows = [], items = [];
   const pairedA = new Set(), pairedB = new Set();         // blocks of a and b whose layout has been compared
   const wordsA = new Map(), wordsB = new Map();           // matched words per block
