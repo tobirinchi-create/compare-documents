@@ -45,7 +45,7 @@ h1 { font: 800 clamp(32px, 5vw, 52px)/1.05 var(--ui); margin: 0 0 12px; letter-s
 #pos { min-width: 5.5em; text-align: center; font-variant-numeric: tabular-nums }
 .tick, .opts label { display: flex; gap: 8px; align-items: center; min-height: 44px; font-size: 15px; cursor: pointer }
 details { position: relative } summary { display: flex; align-items: center; list-style: none } summary::-webkit-details-marker { display: none }
-.opts { position: absolute; top: 48px; left: 0; width: 270px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px; box-shadow: 0 8px 24px rgb(0 0 0 / .18) }
+.opts { position: absolute; z-index: 4; top: 48px; left: 0; width: 270px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px; box-shadow: 0 8px 24px rgb(0 0 0 / .18) }
 .tools { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line) }
 #again { margin-left: auto }
 .notes p { margin: 0; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 15px }
@@ -67,9 +67,14 @@ i.b1 { font-style: normal; font-weight: 700 } .i1 { font-style: italic !importan
 .d { cursor: pointer; border-radius: 2px; padding-block: 1px; scroll-margin: 40vh }
 .a .d { background: var(--red-wash); color: var(--red-ink) } .b .d { background: var(--blue-wash); color: var(--blue-ink) }
 .a .d.moved, .b .d.moved { background: var(--move-wash); color: inherit }
-.a .d.formatting, .b .d.formatting { background: none; color: inherit; box-shadow: 0 2px 0 var(--fmt) }
+.row p.center { text-align: center } .row p.right { text-align: right } .row p.center, .row p.right { max-width: none }
+.a .d.formatting, .b .d.formatting, .a .d.font, .b .d.font { background: none; color: inherit; box-shadow: 0 2px 0 var(--fmt) }
 .a .focus { box-shadow: 0 2px 0 var(--red-ink) } .b .focus { box-shadow: 0 2px 0 var(--blue-ink) }
 .caret { padding-inline: 1px; font: 700 .85em/1 var(--ui) }
+/* What changed about a whole paragraph is written above it. */
+.tags { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 2px }
+.a .d.tag, .b .d.tag { font: 500 13px/1.4 var(--ui); padding: 1px 7px; border-radius: 4px }
+.d.tag.off { display: none }
 .d.done { opacity: .5 } .d.off { all: unset }
 .a .d.cur.cur { background: var(--red); color: #fff; opacity: 1 } .b .d.cur.cur { background: var(--blue); color: #fff; opacity: 1 }
 .a .d.moved.cur.cur, .b .d.moved.cur.cur { background: #6d3fb0 }
@@ -80,6 +85,7 @@ aside { position: sticky; top: 61px; height: calc(100dvh - 61px); overflow-y: au
 #list button { flex: 1; text-align: left; border: 0; border-radius: 0; background: none; padding: 10px 4px 10px 16px; font-weight: 400; line-height: 1.4 }
 #list label { display: grid; place-items: center; width: 48px; cursor: pointer }
 #list small { display: block; font-size: 13px; color: var(--soft) }
+#list button span { font-family: var(--text); overflow-wrap: anywhere; display: block }
 #list del, #list ins { text-decoration: none; font-family: var(--text); overflow-wrap: anywhere; display: block } #list del { color: var(--red-ink) } #list ins { color: var(--blue-ink) }
 #list li.done { opacity: .55 }
 @media (max-width: 1099px) {

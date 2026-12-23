@@ -1,11 +1,15 @@
+import { formatCode } from "./formats.js";
+
 // Turns a .docx, .pdf or .txt file into a list of blocks for compare.js.
 // Everything runs in the browser: the files are never sent anywhere.
 //
 // extract(file, hints) resolves to { blocks, warnings, type, pages? }
-// Block: { text, sec, fmt?, group?, scan?, bullet?, heading?, pages?: [[offset, pageNumber], ...] }
+// Block: { text, sec, fmt?, layout?, group?, scan?, bullet?, heading?, pages?: [[offset, pageNumber], ...] }
 
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const SUPER_GAP = "\u200A"; // put before a raised number, so that "word¹" is not read as "word1"
+
+const NO_FORMAT = formatCode({}); // for text whose look is not known
 
 export class ReadError extends Error {}
 
@@ -48,9 +52,52 @@ function readRunProps(rPr) {
     const n = kid(rPr, tag);
     if (n) p[key] = isOn(n);
   }
-  const v = kid(rPr, "vertAlign");
-  if (v) p.sup = val(v) === "superscript";
+  const v = kid(rPr, "vertAlign"), font = kid(rPr, "rFonts"), size = kid(rPr, "sz"), color = kid(rPr, "color"), light = kid(rPr, "highlight");
+  if (v) p.va = val(v) === "baseline" ? "" : val(v);
+  if (font) {
+    const theme = val(font, "asciiTheme"), name = val(font, "ascii");
+    if (theme) p.font = "theme:" + theme.slice(0, 5); // "major" or "minor"
+    else if (name) p.font = name;
+  }
+  if (size) p.size = +val(size) / 2;
+  if (color) p.color = /^[0-9a-f]{6}$/i.test(val(color)) && val(color) !== "000000" ? "#" + val(color).toLowerCase() : "";
+  if (light) p.highlight = val(light) === "none" ? "" : val(light);
   return p;
+}
+
+const PLAIN = { b: false, i: false, u: false, s: false, va: "", size: 10, color: "", highlight: "" };
+
+// Paragraph settings as Word stores them. Lengths are in twentieths of a point.
+function readParagraphProps(pPr) {
+  const p = {}, jc = kid(pPr, "jc"), ind = kid(pPr, "ind"), sp = kid(pPr, "spacing");
+  if (jc) p.jc = val(jc);
+  if (ind) {
+    const left = val(ind, "left") ?? val(ind, "start"), right = val(ind, "right") ?? val(ind, "end");
+    if (left != null) p.left = +left;
+    if (right != null) p.right = +right;
+    if (val(ind, "hanging") != null) p.first = -val(ind, "hanging");
+    else if (val(ind, "firstLine") != null) p.first = +val(ind, "firstLine");
+  }
+  if (sp) {
+    if (val(sp, "before") != null) p.before = +val(sp, "before");
+    if (val(sp, "after") != null) p.after = +val(sp, "after");
+    if (val(sp, "line") != null) { p.line = +val(sp, "line"); p.rule = val(sp, "lineRule") || "auto"; }
+  }
+  return p;
+}
+
+function describeLayout(p) {
+  const inches = v => `${+((v || 0) / 1440).toFixed(2)}"`, points = v => `${+((v || 0) / 20).toFixed(1)} pt`;
+  const indent = [];
+  if (p.left) indent.push(`left ${inches(p.left)}`);
+  if (p.right) indent.push(`right ${inches(p.right)}`);
+  if (p.first) indent.push(p.first > 0 ? `first line ${inches(p.first)}` : `hanging ${inches(-p.first)}`);
+  const align = { center: "center", right: "right", end: "right", both: "justify", distribute: "justify" }[p.jc] || "left";
+  return {
+    align: [align], indent: indent.join(", ") || "none",
+    line: !p.line ? "1 line" : p.rule === "auto" ? `${+(p.line / 240).toFixed(2)} line${p.line === 240 ? "" : "s"}` : `${p.rule === "exact" ? "exactly" : "at least"} ${points(p.line)}`,
+    gap: `${points(p.before)} before, ${points(p.after)} after`,
+  };
 }
 
 async function readDocx(data) {
@@ -80,14 +127,16 @@ async function readDocx(data) {
   if (!root) throw new ReadError("This doesn't look like a Word document.");
   const rels = await relsOf(main);
   const part = async type => { const r = [...rels.values()].find(r => r.type === type); return r ? xml(r.path) : null; };
-  const [stylesXml, numberingXml, footnotes, endnotes, settings] = await Promise.all(["styles", "numbering", "footnotes", "endnotes", "settings"].map(part));
+  const [stylesXml, numberingXml, footnotes, endnotes, settings, theme] = await Promise.all(["styles", "numbering", "footnotes", "endnotes", "settings", "theme"].map(part));
 
   const styles = readStyles(stylesXml), numbering = readNumbering(numberingXml, styles);
   const seen = { changes: false, hidden: false, comments: false, pictures: 0 };
   const noteOrder = [];
   const hasRendered = root.getElementsByTagNameNS(W, "lastRenderedPageBreak").length > 0;
   const page = { n: 1, known: hasRendered };
-  const ctx = { rows: { n: 0 }, styles, numbering, seen, noteOrder, page };
+  const themeFonts = {};
+  for (const name of ["major", "minor"]) themeFonts[name] = [...(theme?.getElementsByTagName("*") || [])].find(n => n.localName === name + "Font")?.children[0]?.getAttribute("typeface") || undefined;
+  const ctx = { themeFonts, rows: { n: 0 }, styles, numbering, seen, noteOrder, page };
 
   const blocks = readBlocks(kid(root, "body"), "body", ctx);
 
@@ -113,7 +162,7 @@ async function readDocx(data) {
     const note = kids(kind === "footnote" ? footnotes : endnotes, kind).find(n => val(n, "id") === id);
     if (!note) continue;
     const bs = readBlocks(note, "notes", { ...ctx, page: { known: false } });
-    if (bs[0]) { bs[0].text = `${label} ${bs[0].text}`; bs[0].fmt = "0".repeat(label.length + 1) + bs[0].fmt; }
+    if (bs[0]) { bs[0].text = `${label} ${bs[0].text}`; bs[0].fmt = NO_FORMAT.repeat(label.length + 1) + bs[0].fmt; }
     notes.push(...bs);
   }
 
@@ -131,7 +180,7 @@ function readStyles(root) {
   for (const s of kids(root, "style")) {
     const pPr = kid(s, "pPr"), numPr = kid(pPr, "numPr"), id = val(s, "styleId"), type = val(s, "type");
     map.set(id, {
-      based: val(kid(s, "basedOn")), run: readRunProps(kid(s, "rPr")),
+      based: val(kid(s, "basedOn")), run: readRunProps(kid(s, "rPr")), par: readParagraphProps(pPr),
       numId: val(kid(numPr, "numId")), ilvl: val(kid(numPr, "ilvl")),
       heading: /^(heading \d|title)$/i.test(val(kid(s, "name")) || ""),
     });
@@ -139,6 +188,7 @@ function readStyles(root) {
   }
   const base = readRunProps(kid(kid(kid(root, "docDefaults"), "rPrDefault"), "rPr"));
   const chain = id => { const c = []; while (id && map.has(id) && !c.includes(id)) { c.push(id); id = map.get(id).based; } return c.map(i => map.get(i)); };
+  const baseLayout = readParagraphProps(kid(kid(kid(root, "docDefaults"), "pPrDefault"), "pPr"));
   const cache = new Map();
   return {
     defaultParagraph: defaults.paragraph,
@@ -147,6 +197,7 @@ function readStyles(root) {
       return cache.get(id);
     },
     base,
+    paragraph: id => Object.assign({}, baseLayout, ...chain(id).reverse().map(s => s.par)),
     num(id) {
       const c = chain(id), n = c.find(s => s.numId != null);
       return n && { numId: n.numId, ilvl: c.find(s => s.ilvl != null)?.ilvl ?? null };
@@ -159,7 +210,7 @@ function readNumbering(root, styles) {
   const abs = new Map(), nums = new Map(), counters = new Map(), started = new Set();
   const level = l => ({
     start: +(val(kid(l, "start")) ?? 1), fmt: val(kid(l, "numFmt")) || "decimal", text: val(kid(l, "lvlText")) || "",
-    style: val(kid(l, "pStyle")), legal: isOn(kid(l, "isLgl")), restart: val(kid(l, "lvlRestart")),
+    style: val(kid(l, "pStyle")), legal: isOn(kid(l, "isLgl")), par: readParagraphProps(kid(l, "pPr")), restart: val(kid(l, "lvlRestart")),
   });
   for (const a of kids(root, "abstractNum")) {
     abs.set(val(a, "abstractNumId"), { link: val(kid(a, "numStyleLink")), levels: new Map(kids(a, "lvl").map(l => [+val(l, "ilvl"), level(l)])) });
@@ -186,7 +237,7 @@ function readNumbering(root, styles) {
     ilvl = +ilvl;
     const lv = r.get(ilvl);
     if (!lv) return null;
-    if (lv.fmt === "bullet") return { bullet: true };
+    if (lv.fmt === "bullet") return { bullet: true, par: lv.par };
     if (!counters.has(r.id)) counters.set(r.id, []);
     const c = counters.get(r.id), key = numId + "/" + ilvl, forced = r.over.get(ilvl)?.start;
     if (forced != null && !started.has(key)) c[ilvl] = forced;
@@ -194,7 +245,7 @@ function readNumbering(root, styles) {
     started.add(key);
     for (let l = 0; l < ilvl; l++) c[l] ??= r.get(l)?.start ?? 1;
     for (let l = ilvl + 1; l < c.length; l++) if (r.get(l)?.restart !== "0") c[l] = undefined;
-    return { label: lv.text.replace(/%(\d)/g, (_, d) => formatNumber(c[d - 1] ?? 1, lv.legal ? "decimal" : r.get(d - 1)?.fmt)).trim() };
+    return { par: lv.par, label: lv.text.replace(/%(\d)/g, (_, d) => formatNumber(c[d - 1] ?? 1, lv.legal ? "decimal" : r.get(d - 1)?.fmt)).trim() };
   };
 }
 
@@ -248,9 +299,11 @@ function readBlocks(container, sec, ctx) {
       if (f) { if (f.done) return; f.done = true; s = "#"; }
       if (props.hidden) { ctx.seen.hidden = true; return; }
       if (props.caps) s = s.toUpperCase();
-      if (props.sup && /^\d/.test(s) && !/[\s\u200A]$/.test(text)) s = SUPER_GAP + s;
+      if (props.va === "superscript" && /^\d/.test(s) && !/[\s\u200A]$/.test(text)) s = SUPER_GAP + s;
       text += s;
-      fmt += ((props.b ? 1 : 0) | (props.i ? 2 : 0) | (props.u ? 4 : 0) | (props.s ? 8 : 0)).toString(16).repeat(s.length);
+const { hidden, caps, ...look } = { ...PLAIN, ...props };
+      if (look.font?.startsWith("theme:")) look.font = ctx.themeFonts[look.font.slice(6)];
+      fmt += formatCode(look).repeat(s.length);
     };
     const isPageField = instr => sec === "margin" && /^\s*(PAGE|NUMPAGES|SECTIONPAGES)\b/i.test(instr);
 
@@ -265,7 +318,7 @@ function readBlocks(container, sec, ctx) {
             const f = { isPage: isPageField(val(c, "instr") || ""), result: true };
             fields.push(f); inline(c); fields.pop(); break;
           }
-          case "t": put(c.textContent); break; // text inside an equation
+          case "t": put(c.textContent, pRun); break; // text inside an equation
           case "pPr": case "rPr": break;
           case "AlternateContent": inline(kid(c, "Choice") || kid(c, "Fallback") || c); break;
           default: if (c.children.length) inline(c);
@@ -304,7 +357,7 @@ function readBlocks(container, sec, ctx) {
             const n = ctx.noteOrder.filter(x => x.kind === kind).length + 1;
             const label = kind === "footnote" ? String(n) : formatNumber(n, "lowerRoman");
             ctx.noteOrder.push({ kind, id, label });
-            put(SUPER_GAP + label);
+            put(SUPER_GAP + label, { ...props, va: "superscript" });
             break;
           }
           case "AlternateContent": for (const x of (kid(c, "Choice") || kid(c, "Fallback") || c).children) piece(x); break;
@@ -331,7 +384,9 @@ function readBlocks(container, sec, ctx) {
     const label = num?.label && body ? num.label + " " : "";
     if (body) {
       out.push({
-        text: label + body, fmt: "0".repeat(label.length) + fmt.slice(lead, end), sec,
+        text: label + body, fmt: NO_FORMAT.repeat(label.length) + fmt.slice(lead, end), sec,
+        // An indent set by the list counts, unless the paragraph or its style sets its own.
+        layout: describeLayout({ ...(own ? { ...ctx.styles.paragraph(styleId), ...num?.par } : { ...num?.par, ...ctx.styles.paragraph(styleId) }), ...readParagraphProps(pPr) }),
         group: row || undefined, bullet: num?.bullet, heading: ctx.styles.heading(styleId),
         pages: pages?.map(([o, n]) => [o ? Math.max(0, o - lead) + label.length : 0, n]),
       });
@@ -373,7 +428,7 @@ async function readPdf(data, hints) {
   const lib = await loadPdfjs();
   let pdf;
   try {
-    pdf = await lib.getDocument({ data: new Uint8Array(data), isEvalSupported: false, verbosity: 0, wasmUrl: new URL("./vendor/wasm/", import.meta.url).href }).promise;
+    pdf = await lib.getDocument({ data: new Uint8Array(data), isEvalSupported: false, verbosity: 0, fontExtraProperties: true, wasmUrl: new URL("./vendor/wasm/", import.meta.url).href }).promise;
   } catch (e) {
     if (e?.name === "PasswordException") throw new ReadError("This PDF is password-protected. Save a copy without the password, then add it again.");
     if (e?.name === "InvalidPDFException") throw new ReadError("This PDF is damaged and can't be opened.");
@@ -384,11 +439,11 @@ async function readPdf(data, hints) {
     const page = await pdf.getPage(n);
     const { items } = await page.getTextContent({ disableNormalization: true });
     const [, y0, , y1] = page.view;
-    const lines = toLines(items);
+    const lines = toLines(items, await readFonts(page, items));
     // A scan can carry a little real text, such as a stamp or a page number.
     const letters = lines.reduce((sum, l) => sum + l.text.length, 0);
     if (!letters || letters < 200 && await isMostlyImage(lib, page)) scans.push(n);
-    pages.push({ n, lines, top: y1, height: y1 - y0 });
+    pages.push({ n, lines, top: y1, height: y1 - y0, middle: (page.view[0] + page.view[2]) / 2 });
     page.cleanup();
     hints.onProgress?.(`${Math.round(n / total * 100)}%`);
   }
@@ -448,7 +503,33 @@ function listPages(ns) {
   return out.map(([a, b]) => a === b ? a : `${a}–${b}`).join(", ");
 }
 
-function toLines(items) {
+// Fonts that have the same measurements and stand in for each other, and names as PDFs spell them.
+const FONT_NAMES = {
+  carlito: "Calibri", caladea: "Cambria", liberationserif: "Times New Roman", timesnewroman: "Times New Roman", timesnewromanps: "Times New Roman",
+  times: "Times New Roman", liberationsans: "Arial", arial: "Arial", helvetica: "Arial", liberationmono: "Courier New", couriernew: "Courier New",
+  couriernewps: "Courier New", courier: "Courier New",
+};
+
+// Returns what each font of the page says about the text: its name, and whether it is bold or italic.
+async function readFonts(page, items) {
+  const looks = new Map();
+  if (!items.length) return looks;
+  await page.getOperatorList(); // this is what makes the fonts available
+  for (const id of new Set(items.map(i => i.fontName).filter(Boolean))) {
+    if (!page.commonObjs.has(id)) continue;
+    const f = page.commonObjs.get(id), full = (f.name || "").replace(/^[A-Z]{6}\+/, "");
+    if (!full) continue;
+    const [family, style = ""] = full.split(/[-,]/);
+    const bare = family.replace(/(?:MT|PSMT)$/, "").replace(/(?:Bold|Italic|Oblique|Regular)+$/, "");
+    looks.set(id, {
+      font: FONT_NAMES[bare.toLowerCase().replace(/\s/g, "")] || bare.replace(/([a-z])([A-Z])/g, "$1 $2"),
+      b: !!(f.bold || f.black) || /bold|black|heavy/i.test(style + family), i: !!f.italic || /italic|oblique/i.test(style + family),
+    });
+  }
+  return looks;
+}
+
+function toLines(items, looks = new Map()) {
   const lines = [];
   let cur = null;
   for (const it of items) {
@@ -459,6 +540,8 @@ function toLines(items) {
     const h = Math.hypot(c, d) || it.height || 1, turned = Math.abs(b) > Math.abs(a) * 0.1;
     const w = it.width;
     if (!str.trim()) { if (cur && !cur.turned && Math.abs(y - cur.y) < cur.h * 0.5) cur.space = true; continue; }
+    const size = Math.round(h * 2) / 2;
+    const look = (small) => formatCode({ ...looks.get(it.fontName), size: small ? undefined : size });
     const raised = cur && h < cur.h * 0.8 && y > cur.y;
     const lowered = cur && cur.h < h * 0.8 && cur.y > y && cur.items === 1; // the line began with a raised number
     const same = cur && !turned && !cur.turned
@@ -471,16 +554,20 @@ function toLines(items) {
       if ((raised && /^\d/.test(str) || lowered) && !sep) sep = SUPER_GAP;
       if (/\s$/.test(cur.text) || /^\s/.test(str)) sep = sep === "\t" ? "\t" : "";
       cur.text += sep + str;
+      cur.fmt += look(raised).repeat(sep.length + str.length);
       cur.right = Math.max(cur.right, x + w);
       if (h > cur.h) { cur.h = h; cur.y = y; }
       cur.items++;
     } else {
-      cur = { text: str, x, y, h, right: x + w, turned, items: 1 };
+      cur = { text: str, fmt: look(false).repeat(str.length), x, y, h, right: x + w, turned, items: 1 };
       lines.push(cur);
     }
     cur.space = false;
   }
-  for (const l of lines) l.text = l.text.trim();
+  for (const l of lines) {
+    const lead = l.text.length - l.text.trimStart().length;
+    l.text = l.text.trim(); l.fmt = l.fmt.slice(lead, lead + l.text.length);
+  }
   return lines.filter(l => l.text);
 }
 
@@ -526,7 +613,7 @@ function takeMargins(pages, total, known) {
     for (const [text, same] of byText) {
       const onPages = new Set(same.map(h => h.p.n)).size;
       if (!isKnown && !(onPages >= 2 && onPages >= Math.min(3, total * 0.4))) continue;
-      out[zone].push({ text, sec: "margin", pages: [[0, same[0].p.n]] });
+      out[zone].push({ text, sec: "margin", fmt: text === same[0].l.text ? same[0].l.fmt : undefined, pages: [[0, same[0].p.n]] });
       for (const { p, l } of same) p.lines.splice(p.lines.indexOf(l), 1);
     }
   }
@@ -582,26 +669,60 @@ function toParagraphs(pages) {
       }
     }
     if (starts) {
-      block = { text: l.text, sec: "body", pages: [[0, p.n]], h: l.h, scan: l.scan };
+      block = { text: l.text, sec: "body", pages: [[0, p.n]], h: l.h, scan: l.scan, fmt: l.fmt, lines: [] };
       blocks.push(block);
     } else {
       const last = block.text[block.text.length - 1];
       if (firstOnPage || block.pages[block.pages.length - 1][1] !== p.n) block.pages.push([block.text.length + 1, p.n]);
-      if (/[\p{L}\p{N}][-‐]$/u.test(block.text) && /^[\p{L}\p{N}]/u.test(l.text)) block.text = block.text.slice(0, -1) + "-\uE000" + l.text;
-      else block.text += (CJK.test(last) && CJK.test(l.text[0]) ? "" : " ") + l.text;
+      if (/[\p{L}\p{N}][-‐]$/u.test(block.text) && /^[\p{L}\p{N}]/u.test(l.text)) {
+        block.text = block.text.slice(0, -1) + "-\uE000" + l.text;
+        if (block.fmt) block.fmt += block.fmt.at(-1) + l.fmt;
+      } else {
+        const sep = CJK.test(last) && CJK.test(l.text[0]) ? "" : " ";
+        block.text += sep + l.text;
+        if (block.fmt) block.fmt += l.fmt ? NO_FORMAT.repeat(sep.length) + l.fmt : NO_FORMAT.repeat(sep.length + l.text.length);
+      }
     }
+    block.lines.push({ x: l.x, right: l.right, middle: p.middle, odd: l.turned || l.text.includes("\t") });
     prev = l;
   });
 
+  inferAlignment(blocks);
   const bodySize = median(blocks.flatMap(b => Array(Math.ceil(b.text.length / 40)).fill(b.h)));
   for (const b of blocks) {
     const m = b.text.match(BULLET) || b.text.match(/^o\s+(?=\S)/);
     if (m && m[0].length < b.text.length) {
-      b.text = b.text.slice(m[0].length); b.bullet = true;
+      b.text = b.text.slice(m[0].length); b.fmt = b.fmt?.slice(m[0].length); b.bullet = true;
       b.pages.forEach(q => { q[0] = Math.max(0, q[0] - m[0].length); });
     }
     b.heading = b.h > bodySize * 1.15 && b.text.length < 200;
     delete b.h;
   }
   return blocks;
+}
+
+// A PDF doesn't store alignment, so it is worked out from where the lines begin and end.
+// Where that isn't clear, nothing is recorded and nothing is reported.
+function inferAlignment(blocks) {
+  const lines = blocks.filter(b => !b.scan).flatMap(b => b.lines).filter(l => !l.odd);
+  const at = (values, share) => values.sort((x, y) => x - y)[Math.floor((values.length - 1) * share)];
+  const left = at(lines.map(l => l.x), 0.02), right = at(lines.map(l => l.right), 0.98), width = right - left;
+  for (const b of blocks) {
+    const ls = b.lines;
+    delete b.lines;
+    if (b.scan || !(width > 0) || ls.some(l => l.odd)) continue;
+    const inner = ls.slice(0, -1), edge = Math.max(...ls.map(l => l.right));
+    const even = Math.max(...ls.map(l => l.x)) - Math.min(...ls.slice(1).map(l => l.x), ls[0].x) < 2;
+    const centered = l => Math.min(Math.abs((l.x + l.right) / 2 - (left + right) / 2), Math.abs((l.x + l.right) / 2 - l.middle)) < 3;
+    let align;
+    if (ls.every(l => centered(l)) && ls.some(l => l.x - left > width * 0.04) && !(ls.length > 1 && even)) align = ["center"];
+    else if (ls.every(l => right - l.right < 2) && (ls.length > 1 ? !even : ls[0].x - left > width * 0.55)) align = ["right"];
+    else if (ls.length === 1) align = ls[0].x - left < 2 && right - ls[0].right > width * 0.1 ? ["left", "justify"] : undefined;
+    else if (inner.every(l => edge - l.right < 1.5)) {
+      // Two lines can end at the same place by chance, unless that place is the margin.
+      align = inner.length > 3 || inner.length > 1 && right - edge < 1.5 ? ["justify"] : ["left", "justify"];
+    }
+    else if (inner.length > 1 || edge - inner[0].right > 4) align = ["left"];
+    if (align) b.layout = { align };
+  }
 }

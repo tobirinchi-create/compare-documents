@@ -1,9 +1,10 @@
+import { formatProps, TEXT_PROPERTIES, LAYOUT_PROPERTIES, layoutChange } from "./formats.js";
+
 // Compares two documents that extract.js has turned into lists of blocks (paragraphs).
 // No browser APIs are used here, so this file can be tested with `node --test`.
 //
-// Block: { text, sec: "body" | "margin" | "notes", fmt?: string, group?: any }
-//   fmt has one character per character of text: a digit 0-9 or letter a-f whose bits are
-//   1 bold, 2 italic, 4 underline, 8 strikethrough. Only Word files have it.
+// Block: { text, sec: "body" | "margin" | "notes", fmt?: string, layout?: object, group?: any }
+//   fmt and layout say how the text and the paragraph look; see formats.js.
 //   Neighbouring blocks with the same group (the cells of a table row) are kept side by side.
 
 export const SECTIONS = ["body", "margin", "notes"];
@@ -55,16 +56,17 @@ export function resolveHyphens(docs) {
   return docs.map(d => d.map(b => {
     if (!b.text.includes(LINE_END_HYPHEN)) return b;
     const pages = b.pages?.map(p => [...p]);
-    let text = b.text, at;
+    let { text, fmt } = b, at;
     while ((at = text.indexOf(LINE_END_HYPHEN)) >= 0) {
       const left = text.slice(0, at).match(/[\p{L}\p{N}-]*$/u)[0];
       const right = text.slice(at + 2).match(/^[\p{L}\p{N}]*(?:-(?!\uE000)[\p{L}\p{N}]+)*/u)[0];
       const join = seen.has((left + right).toLowerCase()) && !seen.has((left + "-" + right).toLowerCase());
       const cut = join ? 2 : 1;
       text = text.slice(0, at) + (join ? "" : "-") + text.slice(at + 2);
+      if (fmt) fmt = fmt.slice(0, join ? at : at + 1) + fmt.slice(at + 2);
       pages?.forEach(p => { if (p[0] > at) p[0] -= cut; });
     }
-    return { ...b, text, pages };
+    return { ...b, text, fmt, pages };
   }));
 }
 
@@ -292,22 +294,18 @@ function letterFocus(ra, rb, ta, tb) {
   rb[0].focus = [rb[0].s + p, rb[0].e - q];
 }
 
-const FLAGS = [[1, "bold"], [2, "italic"], [4, "underline"], [8, "strikethrough"]];
-function describeFormat(from, to) {
-  const say = (bits, word) => { const n = FLAGS.filter(([f]) => bits & f).map(f => f[1]); return n.length ? `${n.join(" and ")} ${word}` : ""; };
-  const s = [say(to & ~from, "added"), say(from & ~to, "removed")].filter(Boolean).join(", ");
-  return s[0].toUpperCase() + s.slice(1);
-}
-const bitsOf = (block, t) => { let v = 0; for (let i = t.s; i < t.e; i++) v |= parseInt(block.fmt[i], 16); return v; };
-
 /**
- * options: ignoreCase, ignorePunctuation, ignoreQuotes, ignoreSpacing, ignoreFormatting
+ * options: ignoreCase, ignorePunctuation, ignoreQuotes, ignoreSpacing, ignoreFormatting,
+ *   ignoreFont, ignoreLayout
  * Returns { a, b, rows, items }. a and b are the block lists that the positions refer to.
  */
 export function compareDocuments(aBlocks, bBlocks, options = {}) {
   const bySection = list => SECTIONS.flatMap(s => list.filter(b => b.sec === s));
   const [a, b] = resolveHyphens([bySection(aBlocks), bySection(bBlocks)]);
   const rows = [], items = [];
+  const pairedA = new Set(), pairedB = new Set();         // blocks of a and b whose layout has been compared
+  const wordsA = new Map(), wordsB = new Map();           // matched words per block
+  const properties = TEXT_PROPERTIES.filter(([, cat]) => !(cat === "formatting" ? options.ignoreFormatting : options.ignoreFont));
 
   for (const sec of SECTIONS) {
     const range = list => { const f = list.findIndex(x => x.sec === sec); return f < 0 ? [0, 0] : [f, f + list.filter(x => x.sec === sec).length]; };
@@ -329,16 +327,15 @@ export function compareDocuments(aBlocks, bBlocks, options = {}) {
       dropStrandedMatches(local, j1 - j);
       tidyEdges(local, A.slice(i, i1), B.slice(j, j1));
       const matched = x => local[x - i0] < 0 ? -1 : local[x - i0] + j0;
-      let fmtRun = null;
+      const open = new Map(); // changes of format that the next word may continue
 
       while (i < i1 || j < j1) {
         if (i < i1 && matched(i) === j) {
           if (!options.ignoreSpacing && i > i0 && j > j0 && matched(i - 1) === j - 1) spacing(A, B, i, j, row);
-          fmtRun = formatting(A[i], B[j], row, fmtRun);
+          if (A[i].word) { layout(A[i].b, B[j].b, row); formatting(A[i], B[j], row, open); }
           i++; j++;
           continue;
         }
-        fmtRun = null;
         const fi = i, fj = j;
         while (i < i1 && matched(i) < 0) i++;
         j = i < i1 ? matched(i) : j1;
@@ -378,35 +375,74 @@ export function compareDocuments(aBlocks, bBlocks, options = {}) {
     items.push({ ...base, ta: quote(a, pa, ta), tb: quote(b, pb, tb) });
   }
 
-  function formatting(ta, tb, row, run) {
+  function formatting(ta, tb, row, open) {
     const x = a[ta.b], y = b[tb.b];
-    if (options.ignoreFormatting || !x.fmt || !y.fmt || !ta.word) return ta.word ? null : run;
-    if (x.fmt.slice(ta.s, ta.e) === y.fmt.slice(tb.s, tb.e)) return null;
-    const from = bitsOf(x, ta), to = bitsOf(y, tb);
-    const note = from === to ? "Formatting covers different letters" : describeFormat(from, to);
-    if (run && run.note === note && run.ra[0].b === ta.b && run.rb[0].b === tb.b) {
-      run.ra[0].e = ta.e; run.rb[0].e = tb.e;
-    } else {
-      run = { row, kind: "changed", cat: "formatting", note, ra: [{ b: ta.b, s: ta.s, e: ta.e }], rb: [{ b: tb.b, s: tb.s, e: tb.e }], ca: null, cb: null };
-      items.push(run);
+    if (!x.fmt || !y.fmt) return;
+    const count = (m, n) => m.set(n, (m.get(n) || 0) + 1);
+    count(wordsA, ta.b); count(wordsB, tb.b);
+    const fa = x.fmt.slice(ta.s, ta.e), fb = y.fmt.slice(tb.s, tb.e);
+    if (fa === fb) { open.clear(); return; }
+    const pairs = [];
+    for (let k = 0; k < Math.min(fa.length, fb.length); k++) {
+      if (!k || fa[k] !== fa[k - 1] || fb[k] !== fb[k - 1]) pairs.push([formatProps(fa[k]), formatProps(fb[k])]);
     }
-    run.ta = joinText(a, run.ra); run.tb = joinText(b, run.rb);
-    return run;
+    for (const [prop, cat, say] of properties) {
+      const hit = pairs.find(([p, q]) => p[prop] !== undefined && q[prop] !== undefined && p[prop] !== q[prop]);
+      if (!hit) { open.delete(prop); continue; }
+      const note = say(hit[0][prop], hit[1][prop]);
+      let run = open.get(prop);
+      if (run && run.note === note && run.ra[0].b === ta.b && run.rb[0].b === tb.b) {
+        run.ra[0].e = ta.e; run.rb[0].e = tb.e; run.words++;
+      } else {
+        run = { row, kind: "changed", cat, note, words: 1, ra: [{ b: ta.b, s: ta.s, e: ta.e }], rb: [{ b: tb.b, s: tb.s, e: tb.e }], ca: null, cb: null };
+        open.set(prop, run);
+        items.push(run);
+      }
+      run.ta = joinText(a, run.ra); run.tb = joinText(b, run.rb);
+    }
+  }
+
+  // Compares how two paragraphs are set, once, when their first matching word is reached.
+  function layout(na, nb, row) {
+    if (options.ignoreLayout || pairedA.has(na) || pairedB.has(nb)) return;
+    pairedA.add(na); pairedB.add(nb);
+    const x = a[na].layout, y = b[nb].layout;
+    if (!x || !y) return;
+    for (const [prop, note] of LAYOUT_PROPERTIES) {
+      const values = layoutChange(prop, x[prop], y[prop]);
+      if (values) items.push({ row, kind: "changed", cat: "layout", note, ta: values[0], tb: values[1], ra: [], rb: [], ca: null, cb: null, pa: [na], pb: [nb] });
+    }
+  }
+
+  // A change of font or layout usually runs through a whole document. When the same change covers
+  // whole paragraphs, it is listed once with the number of paragraphs.
+  const wide = new Map(), kept = [];
+  for (const it of items) {
+    it.rows = [it.row];
+    const whole = it.cat === "layout" || it.words && it.words === wordsA.get(it.ra[0].b) && it.words === wordsB.get(it.rb[0].b);
+    delete it.words;
+    if (!whole) { kept.push(it); continue; }
+    const key = [it.note, ...(it.cat === "layout" ? [it.ta, it.tb] : [])].join("|"), first = wide.get(key);
+    if (!first) { wide.set(key, it); it.count = 1; kept.push(it); continue; }
+    first.count++;
+    first.rows.push(it.row);
+    first.ra.push(...it.ra); first.rb.push(...it.rb);
+    first.pa?.push(...it.pa); first.pb?.push(...it.pb);
   }
 
   // The same passage deleted in one place and added in another was moved.
   const removed = new Map();
-  for (const it of items) if (it.kind === "deleted" && it.moveKey) {
+  for (const it of kept) if (it.kind === "deleted" && it.moveKey) {
     if (!removed.has(it.moveKey)) removed.set(it.moveKey, []);
     removed.get(it.moveKey).push(it);
   }
-  for (const it of items) if (it.kind === "added" && it.moveKey) {
+  for (const it of kept) if (it.kind === "added" && it.moveKey) {
     const from = removed.get(it.moveKey)?.shift();
     if (!from) continue;
     from.cat = it.cat = "moved";
     from.partner = it; it.partner = from;
   }
-  items.forEach((it, id) => { it.id = id; delete it.moveKey; });
-  for (const it of items) if (it.partner) it.partner = it.partner.id;
-  return { a, b, rows, items };
+  kept.forEach((it, id) => { it.id = id; delete it.moveKey; });
+  for (const it of kept) if (it.partner) it.partner = it.partner.id;
+  return { a, b, rows, items: kept };
 }

@@ -1,5 +1,6 @@
 import { extract, ReadError } from "./extract.js";
 import { compareDocuments } from "./compare.js";
+import { formatProps } from "./formats.js";
 import { buildReport } from "./report.js";
 import { sampleA, sampleB } from "./sample.js";
 
@@ -10,12 +11,13 @@ const nextFrame = () => new Promise(r => setTimeout(r, 30));
 
 const CATEGORIES = {
   wording: "Wording", number: "Numbers", punctuation: "Punctuation", capitals: "Capital letters",
-  spacing: "Spacing and paragraphs", formatting: "Bold, italic, underline", moved: "Moved text",
+  spacing: "Spacing and paragraphs", formatting: "Bold, italic, underline", font: "Font, size, color", layout: "Alignment and layout", moved: "Moved text",
 };
 const OPTIONS = [
   ["ignoreCase", "Capital letters"], ["ignorePunctuation", "Punctuation"],
   ["ignoreQuotes", "Quote and dash style (“ ” – vs \" \" -)"],
   ["ignoreSpacing", "Spacing and paragraph breaks"], ["ignoreFormatting", "Bold, italic, underline"],
+  ["ignoreFont", "Font, size and color"], ["ignoreLayout", "Alignment, indents and line spacing"],
 ];
 
 const files = { A: null, B: null };
@@ -85,13 +87,15 @@ async function start() {
   docs = { A: { ...read.A, name: files.A.name }, B: { ...read.B, name: files.B.name } };
 
   const bothWord = docs.A.type === "word" && docs.B.type === "word", pdf = docs.A.type === "pdf" || docs.B.type === "pdf";
+  const plain = [docs.A, docs.B].some(d => !d.blocks.some(b => b.fmt)), looks = !plain;
   const scanned = docs.A.scanned || docs.B.scanned;
-  $("opts").innerHTML = OPTIONS.filter(([id]) => id !== "ignoreFormatting" || bothWord)
+  $("opts").innerHTML = OPTIONS.filter(([id]) => looks || !["ignoreFormatting", "ignoreFont", "ignoreLayout"].includes(id))
     .map(([id, label]) => `<label><input type="checkbox" id="${id}"${id === "ignoreSpacing" && pdf || id === "ignoreQuotes" && scanned ? " checked" : ""}> ${esc(label)}</label>`).join("");
   const notes = ["A", "B"].flatMap(s => docs[s].warnings.map(w => `${docs[s].name}: ${w}`));
   if (pdf) notes.push("A PDF stores lines, not paragraphs, so spacing and paragraph breaks are ignored. You can turn that off under Ignore.");
   if (scanned) notes.push("Quote and dash styles are ignored, because text recognition often confuses them.");
-  if (!bothWord) notes.push("Bold, italic and underline are compared only between two Word files.");
+  if (plain) notes.push("Formatting and alignment were not compared, because a text file or a scan does not contain them.");
+  else if (!bothWord) notes.push("A PDF tells less than a Word file about how text looks. Fonts, sizes, bold, italic and alignment were compared; underline, color, indents and line spacing were not.");
   docs.notes = notes;
   $("notes").innerHTML = notes.map(n => `<p>${esc(n)}</p>`).join("");
   $("headA").textContent = docs.A.name; $("headB").textContent = docs.B.name;
@@ -147,7 +151,11 @@ function drawRows() {
     }
     if (caret) add(side, caret.b, { s: caret.o, e: caret.o, it, caret: caret.text || "‸" });
   }
-  const changed = new Set(result.items.map(i => i.row));
+  const tags = { a: new Map(), b: new Map() }; // paragraphs whose layout changed
+  for (const it of result.items) if (it.cat === "layout") for (const [side, list, value] of [["a", it.pa, it.ta], ["b", it.pb, it.tb]]) {
+    for (const n of list) tags[side].set(n, (tags[side].get(n) || "") + `<span class="d tag layout" data-d="${it.id}">${esc(it.note)}: ${esc(value)}</span>`);
+  }
+  const changed = new Set(result.items.flatMap(i => i.rows));
   const lastPage = { a: null, b: null };
   const titles = { margin: "Headers and footers", notes: "Footnotes and endnotes" };
   let sec = "body", html = "";
@@ -158,7 +166,9 @@ function drawRows() {
       for (let i = from; i < to; i++) {
         const block = result[s][i], page = block.sec === "body" && block.pages?.[0][1];
         if (page && page !== lastPage[s]) { h += `<span class="pg">Page ${page}</span>`; lastPage[s] = page; }
-        h += `<p class="${block.heading ? "h" : ""}${block.bullet ? " li" : ""}">${paint(block, marks[s].get(i))}</p>`;
+        if (tags[s].has(i)) h += `<div class="tags">${tags[s].get(i)}</div>`;
+        const align = block.layout?.align.length === 1 ? block.layout.align[0] : "";
+        h += `<p class="${block.heading ? "h" : ""}${block.bullet ? " li" : ""}${align === "center" || align === "right" ? " " + align : ""}">${paint(block, marks[s].get(i))}</p>`;
       }
       return `<div class="${s}">${h}</div>`;
     };
@@ -166,6 +176,9 @@ function drawRows() {
   });
   $("rows").innerHTML = (result.items.length ? "" : `<p class="same">No differences were found in the text that was compared.</p>`) + html;
 }
+
+const isLook = it => it.cat === "formatting" || it.cat === "font";
+const idsOf = el => el.dataset.d.split(" ");
 
 function paint(block, marks = []) {
   const { text, fmt } = block, cuts = new Set([0, text.length]);
@@ -177,12 +190,14 @@ function paint(block, marks = []) {
     for (const m of marks) if (m.caret && m.s === s) html += `<span class="d caret ${m.it.cat}" data-d="${m.it.id}">${m.caret}</span>`;
     const e = at[k + 1];
     if (e === undefined) return;
-    const over = marks.filter(m => !m.caret && m.s <= s && m.e >= e), main = over.filter(m => m.it).sort((x, y) => (x.it.cat === "formatting") - (y.it.cat === "formatting"))[0];
-    const f = fmt ? parseInt(fmt[s], 16) : 0;
-    const style = [f & 1 && "b1", f & 2 && "i1", f & 4 && "u1", f & 8 && "s1"].filter(Boolean).join(" ");
+    const over = marks.filter(m => !m.caret && m.s <= s && m.e >= e);
+    // Words can be changed and look different too. The change in the text decides the color.
+    const its = over.filter(m => m.it).map(m => m.it).sort((x, y) => isLook(x) - isLook(y));
+    const f = fmt ? formatProps(fmt[s]) : {};
+    const style = [f.b && "b1", f.i && "i1", f.u && "u1", f.s && "s1"].filter(Boolean).join(" ");
     let t = esc(text.slice(s, e));
     if (style) t = `<i class="${style}">${t}</i>`;
-    if (main) t = `<span class="d ${main.it.cat}${over.some(m => m.focus) ? " focus" : ""}" data-d="${main.it.id}">${t}</span>`;
+    if (its.length) t = `<span class="d ${its[0].cat}${over.some(m => m.focus) ? " focus" : ""}" data-d="${its.map(i => i.id).join(" ")}">${t}</span>`;
     html += t;
   });
   return html;
@@ -196,7 +211,8 @@ const typeOf = it => {
   return what ? `${kind} ${what}` : kind;
 };
 function placeOf(side, it) {
-  const r = side === "a" ? it.ra[0] || (it.ca && { b: it.ca.b, s: it.ca.o }) : it.rb[0] || (it.cb && { b: it.cb.b, s: it.cb.o });
+  const p = side === "a" ? it.pa : it.pb;
+  const r = p ? { b: p[0], s: 0 } : side === "a" ? it.ra[0] || (it.ca && { b: it.ca.b, s: it.ca.o }) : it.rb[0] || (it.cb && { b: it.cb.b, s: it.cb.o });
   if (!r) return "";
   const block = result[side][r.b];
   if (block.sec === "margin") return "header or footer";
@@ -209,16 +225,16 @@ function whereOf(it) {
   let a = placeOf("a", it), b = placeOf("b", it);
   if (it.partner !== undefined) { const p = result.items[it.partner]; a ||= placeOf("a", p); b ||= placeOf("b", p); }
   const text = !a || !b || a === b ? a || b : `${a} → ${b}`;
-  return text[0].toUpperCase() + text.slice(1) + (isScan(it) ? " (scan)" : "");
+  return text[0].toUpperCase() + text.slice(1) + (isScan(it) ? " (scan)" : "") + (it.count > 1 ? `, and ${plural(it.count - 1, "more paragraph")}` : "");
 }
 
 function drawList() {
   const filter = $("filter").value;
   shown = result.items.filter(it => !isMoveTarget(it) && (!filter || (filter === "open" ? !checked.has(it.key) : it.cat === filter)));
   const short = s => s.length > 160 ? s.slice(0, 150) + "…" : s;
-  $("list").innerHTML = shown.map(it => `<li data-d="${it.id}"><button><small>${esc(typeOf(it))} · ${esc(whereOf(it))}</small>${it.ta ? `<del>${esc(short(it.ta))}</del>` : ""}${it.tb ? `<ins>${esc(short(it.tb))}</ins>` : ""}</button><label title="Checked"><input type="checkbox" aria-label="Checked"></label></li>`).join("");
+  $("list").innerHTML = shown.map(it => `<li data-d="${it.id}"><button><small>${esc(typeOf(it))} · ${esc(whereOf(it))}</small>${isLook(it) ? `<span>${esc(short(it.ta))}</span>` : it.ta ? `<del>${esc(short(it.ta))}</del>` : ""}${it.tb && !isLook(it) ? `<ins>${esc(short(it.tb))}</ins>` : ""}</button><label title="Checked"><input type="checkbox" aria-label="Checked"></label></li>`).join("");
   const visible = new Set(shown.flatMap(i => [i.id, i.partner]).map(String));
-  for (const el of $("rows").querySelectorAll(".d")) el.classList.toggle("off", !visible.has(el.dataset.d));
+  for (const el of $("rows").querySelectorAll(".d")) el.classList.toggle("off", !idsOf(el).some(d => visible.has(d)));
   current = -1;
   drawChecks();
 }
@@ -230,7 +246,7 @@ function drawChecks() {
     li.classList.toggle("done", done.has(li.dataset.d));
     li.querySelector("input").checked = done.has(li.dataset.d);
   }
-  for (const el of $("rows").querySelectorAll(".d")) el.classList.toggle("done", done.has(el.dataset.d));
+  for (const el of $("rows").querySelectorAll(".d")) el.classList.toggle("done", idsOf(el).every(d => done.has(d)));
   const ticked = all.filter(it => checked.has(it.key)).length;
   $("count").textContent = plural(all.length, "difference") + (ticked ? `, ${ticked} checked` : "");
   drawPosition();
@@ -248,7 +264,7 @@ function go(i, scroll = true) {
   current = (i + shown.length) % shown.length;
   const it = shown[current];
   for (const el of document.querySelectorAll(".cur")) el.classList.remove("cur");
-  const spots = [...$("rows").querySelectorAll(`[data-d="${it.id}"]${it.partner !== undefined ? `, [data-d="${it.partner}"]` : ""}`)];
+  const spots = [...$("rows").querySelectorAll(`[data-d~="${it.id}"]${it.partner !== undefined ? `, [data-d~="${it.partner}"]` : ""}`)];
   spots.forEach(el => el.classList.add("cur"));
   const li = $("list").children[current];
   li.classList.add("cur");
@@ -274,7 +290,7 @@ $("next").addEventListener("click", () => go(current + 1));
 $("check").addEventListener("click", checkCurrent);
 $("filter").addEventListener("change", () => { drawList(); go(0); });
 $("only").addEventListener("change", e => { $("rows").classList.toggle("only", e.target.checked); go(Math.max(0, current)); });
-$("opts").addEventListener("change", () => { compare(); go(0); });
+$("opts").addEventListener("change", () => { compare(); go(0, false); });
 $("list").addEventListener("click", e => {
   const li = e.target.closest("li");
   if (!li) return;
@@ -284,7 +300,11 @@ $("list").addEventListener("click", e => {
 });
 $("rows").addEventListener("click", e => {
   const el = e.target.closest(".d:not(.off)");
-  if (el && !String(getSelection())) go(shown.findIndex(it => it.id === +el.dataset.d || it.partner === +el.dataset.d), false);
+  if (el && !String(getSelection())) {
+    // Clicking the same words again goes on to the next thing that changed there.
+    const here = shown.flatMap((it, i) => idsOf(el).some(d => +d === it.id || +d === it.partner) ? [i] : []);
+    go(here[(here.indexOf(current) + 1) % here.length], false);
+  }
 });
 function listing(on) {
   $("result").style.setProperty("--bar", document.querySelector(".bar").getBoundingClientRect().bottom + "px");
