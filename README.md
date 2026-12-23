@@ -14,7 +14,7 @@ Everything runs in the browser, so the documents are never uploaded.
   whole paragraphs is listed once.
 - **Also compares:** automatic list numbers, tables, headers and footers, footnotes, endnotes and text boxes.
 - **Review:** step through with the arrows (or `J` / `K`), tick off with `C`, filter by type, choose what to
-  ignore, and download the list as a Word file.
+  ignore, and download the list as an Excel, PDF or Word file.
 
 ## Find edits in one document
 
@@ -61,6 +61,8 @@ Tests for the comparison and for finding edits: `npm test` (Node 22 or later, no
 - `edits.js` lists the edits marked in one document, and `pdfmarks.js` finds those in a PDF
 - `formats.js` says which properties of text and paragraphs are compared, and how they are worded
 - `app.js`, `index.html`, `styles.css` are the page, `editsview.js` its second tab, `ui.js` what both tabs share
-- `report.js` writes the Word report
+- `report.js` writes the Excel and Word reports, and `report-pdf.js` the PDF report
 - `vendor/` holds [PDF.js](https://github.com/mozilla/pdf.js) 6.5.438 and [JSZip](https://github.com/Stuk/jszip) 3.10.1,
   and [Tesseract.js](https://github.com/naptha/tesseract.js) 7.0.0 with its English data
+- `vendor/report/` holds what the PDF report needs: [pdf-lib](https://github.com/Hopding/pdf-lib) 1.17.1, its
+  [fontkit](https://github.com/Hopding/fontkit) 1.1.1 (MIT) and the [DejaVu](https://dejavu-fonts.github.io/) font 2.37

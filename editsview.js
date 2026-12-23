@@ -1,8 +1,7 @@
 import { ReadError } from "./extract.js";
 import { findEdits } from "./edits.js";
-import { buildReport } from "./report.js";
 import { sampleMarked } from "./sample.js";
-import { $, esc, plural, hash, acceptFiles, loadTicks, saveTicks, saveFile } from "./ui.js";
+import { $, esc, plural, hash, acceptFiles, loadTicks, saveTicks, reportMenu } from "./ui.js";
 
 // The "Find edits in one document" tab: shows the document with its edits outlined, and the list.
 
@@ -237,9 +236,9 @@ $("eAgain").addEventListener("click", () => {
   found = null; shown = []; setFile(null);
 });
 
-$("eReport").addEventListener("click", async () => {
+reportMenu($("eReport"), () => {
   const filter = $("eFilter");
-  const blob = await buildReport({
+  return {
     title: "List of edits", columns: ["No.", "Edit", "Where", "Text in the document", "New text or comment", "Checked"],
     lines: [`Document: ${file.name}`, new Date().toLocaleString(), ...found.warnings, ...(filter.value ? [`Shows only: ${filter.selectedOptions[0].textContent}`] : [])],
     rows: shown.map((e, i) => {
@@ -250,6 +249,5 @@ $("eReport").addEventListener("click", async () => {
         after: [e.kind === "move" ? "" : e.after, e.note, ...e.replies.map(r => `Reply${r.author ? ` from ${r.author}` : ""}: ${r.text}`)].filter(Boolean).join(" / "),
       };
     }),
-  });
-  await saveFile("List of edits.docx", blob);
+  };
 });
