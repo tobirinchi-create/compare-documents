@@ -3,13 +3,18 @@
 <head>
 <meta charset="utf-8">
 <title>Proofreading comparison</title>
-<meta name="claude:search" content="A tool for proofreaders that compares two documents. Add an original and a revised version as Word, PDF (scans too) or text files and see every difference side by side, marked in red and blue, with a list to tick off and a report to download. Also known as a document diff, redline or compare tool.">
+<meta name="claude:search" content="A tool for proofreaders that compares two documents. Add an original and a revised version as Word, PDF (scans too) or text files and see every difference side by side, marked in red and blue, with a list to tick off and a report to download. A second tab lists the tracked changes, comments and markups in one marked-up document. Also known as a document diff, redline or compare tool.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,700;1,7..72,400;1,7..72,700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<main id="start">
+<nav class="tabs" aria-label="What to do">
+  <a href="#compare" id="tabCompare">Compare two documents</a>
+  <a href="#edits" id="tabEdits">Find edits in one document</a>
+</nav>
+<div id="compareTab">
+<main id="start" class="start">
   <header>
     <h1>Compare two documents</h1>
     <p>Add both versions to see every difference, side by side. Word (.docx), PDF and text files work, in any combination, including scanned PDFs in English. Your files stay on this device.</p>
@@ -32,23 +37,23 @@
   </div>
 </main>
 
-<main id="result" hidden>
+<main id="result" class="result" hidden>
   <div class="bar">
     <strong id="count"></strong>
     <div class="step">
-      <button id="prev" aria-label="Previous difference" title="Previous (K)">‹</button>
-      <span id="pos"></span>
-      <button id="next" aria-label="Next difference" title="Next (J)">›</button>
+      <button id="prev" class="arrow" aria-label="Previous difference" title="Previous (K)">‹</button>
+      <span id="pos" class="pos"></span>
+      <button id="next" class="arrow" aria-label="Next difference" title="Next (J)">›</button>
       <button id="check" title="Mark as checked and go on (C)">Mark checked</button>
     </div>
-    <button id="showlist" aria-expanded="false" aria-controls="side">List</button>
+    <button id="showlist" class="showlist" aria-expanded="false" aria-controls="side">List</button>
   </div>
   <div class="tools">
     <select id="filter" aria-label="Which differences to show"></select>
     <label class="tick"><input type="checkbox" id="only"> Only changed paragraphs</label>
     <details id="optbox"><summary>Ignore…</summary><div class="opts" id="opts"></div></details>
     <button id="report">Download report</button>
-    <button id="again">New comparison</button>
+    <button id="again" class="again">New comparison</button>
   </div>
   <div class="notes" id="notes"></div>
   <div class="body">
@@ -56,9 +61,56 @@
       <div class="heads"><div class="a"><b>Original</b> <span id="headA"></span></div><div class="b"><b>Revised</b> <span id="headB"></span></div></div>
       <div id="rows"></div>
     </div>
-    <aside id="side" aria-label="List of differences"><ol id="list"></ol></aside>
+    <aside id="side" aria-label="List of differences"><ol id="list" class="list"></ol></aside>
   </div>
 </main>
+</div>
+
+<div id="editsTab" hidden>
+<main id="eStart" class="start">
+  <header>
+    <h1>Find edits in one document</h1>
+    <p>Add a marked-up Word (.docx) or PDF file to get a list of its edits: tracked changes, redlines, comments, text boxes with arrows, strikeouts and highlights. Your file stays on this device.</p>
+  </header>
+  <div class="slots one">
+    <label class="slot e" id="slotE" for="fileE">
+      <input type="file" id="fileE" accept=".docx,.docm,.dotx,.pdf">
+      <b>Marked-up document</b><span class="file" id="nameE">Choose a file or drop it here</span><span class="err" id="errE" role="alert"></span>
+    </label>
+  </div>
+  <div class="go">
+    <button id="eFind" class="main" disabled>Find edits</button>
+    <button id="eSample">Try a sample</button>
+    <span id="eStatus" role="status"></span>
+  </div>
+</main>
+
+<main id="eResult" class="result" hidden>
+  <div class="bar">
+    <strong id="eCount"></strong>
+    <div class="step">
+      <button id="ePrev" class="arrow" aria-label="Previous edit" title="Previous (K)">‹</button>
+      <span id="ePos" class="pos"></span>
+      <button id="eNext" class="arrow" aria-label="Next edit" title="Next (J)">›</button>
+      <button id="eCheck" title="Mark as checked and go on (C)">Mark checked</button>
+    </div>
+    <button id="eShowlist" class="showlist" aria-expanded="false" aria-controls="eSide">List</button>
+  </div>
+  <div class="tools">
+    <select id="eFilter" aria-label="Which edits to show"></select>
+    <button id="eReport">Download report</button>
+    <button id="eAgain" class="again">New document</button>
+  </div>
+  <div class="notes" id="eNotes"></div>
+  <div class="body">
+    <div class="docs">
+      <div class="heads one"><div class="e" id="eHead"></div></div>
+      <div id="ePaper"></div>
+    </div>
+    <aside id="eSide" aria-label="List of edits"><ol id="eList" class="list"></ol></aside>
+  </div>
+</main>
+</div>
 <script src="vendor/jszip.min.js"></script>
 <script type="module" src="app.js"></script>
 </body>

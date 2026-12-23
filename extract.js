@@ -1,4 +1,4 @@
-import { formatCode } from "./formats.js";
+import { formatCode, TEXT_PROPERTIES, LAYOUT_PROPERTIES, layoutChange } from "./formats.js";
 
 // Turns a .docx, .pdf or .txt file into a list of blocks for compare.js.
 // Everything runs in the browser: the files are never sent anywhere.
@@ -14,12 +14,17 @@ const NO_FORMAT = formatCode({}); // for text whose look is not known
 export class ReadError extends Error {}
 
 export async function extract(file, hints = {}) {
+  const { kind, data } = await identify(file);
+  return kind === "pdf" ? readPdf(data, hints) : kind === "word" ? readDocx(data) : readText(data);
+}
+
+export async function identify(file) {
   const ext = file.name.toLowerCase().match(/\.([^.]+)$/)?.[1];
   const data = await file.arrayBuffer();
   const magic = String.fromCharCode(...new Uint8Array(data.slice(0, 4)));
-  if (magic === "%PDF" || ext === "pdf") return readPdf(data, hints);
-  if (ext === "txt" || ext === "md") return readText(data);
-  if (magic.startsWith("PK") && (ext === "docx" || ext === "docm" || ext === "dotx")) return readDocx(data);
+  if (magic === "%PDF" || ext === "pdf") return { kind: "pdf", data };
+  if (ext === "txt" || ext === "md") return { kind: "text", data };
+  if (magic.startsWith("PK") && (ext === "docx" || ext === "docm" || ext === "dotx")) return { kind: "word", data };
   if (magic === "\xD0\xCF\x11\xE0") {
     throw new ReadError(ext === "docx"
       ? "This Word file is password-protected. Remove the password in Word, then add it again."
@@ -100,7 +105,10 @@ function describeLayout(p) {
   };
 }
 
-async function readDocx(data) {
+// With `track`, tracked changes and comments are kept as marks on the blocks instead of being
+// accepted, for edits.js: block.marks: [{ type, s, e, author, date, note? }], block.end (the change
+// that made or removed the paragraph's end), and track.comments.
+export async function readDocx(data, track) {
   let zip;
   try { zip = await JSZip.loadAsync(data); }
   catch { throw new ReadError("This Word file is damaged and can't be opened."); }
@@ -131,12 +139,13 @@ async function readDocx(data) {
 
   const styles = readStyles(stylesXml), numbering = readNumbering(numberingXml, styles);
   const seen = { changes: false, hidden: false, comments: false, pictures: 0 };
+  if (track) Object.assign(track, { starts: new Map(), ends: new Map(), refs: new Map(), pending: [], last: null });
   const noteOrder = [];
   const hasRendered = root.getElementsByTagNameNS(W, "lastRenderedPageBreak").length > 0;
   const page = { n: 1, known: hasRendered };
   const themeFonts = {};
   for (const name of ["major", "minor"]) themeFonts[name] = [...(theme?.getElementsByTagName("*") || [])].find(n => n.localName === name + "Font")?.children[0]?.getAttribute("typeface") || undefined;
-  const ctx = { themeFonts, rows: { n: 0 }, styles, numbering, seen, noteOrder, page };
+  const ctx = { track, themeFonts, rows: { n: 0 }, styles, numbering, seen, noteOrder, page };
 
   const blocks = readBlocks(kid(root, "body"), "body", ctx);
 
@@ -162,17 +171,56 @@ async function readDocx(data) {
     const note = kids(kind === "footnote" ? footnotes : endnotes, kind).find(n => val(n, "id") === id);
     if (!note) continue;
     const bs = readBlocks(note, "notes", { ...ctx, page: { known: false } });
-    if (bs[0]) { bs[0].text = `${label} ${bs[0].text}`; bs[0].fmt = NO_FORMAT.repeat(label.length + 1) + bs[0].fmt; }
+    if (bs[0]) {
+      bs[0].text = `${label} ${bs[0].text}`; bs[0].fmt = NO_FORMAT.repeat(label.length + 1) + bs[0].fmt;
+      for (const m of bs[0].marks || []) { m.s += label.length + 1; m.e += label.length + 1; }
+      bs[0].shift = label.length + 1;
+    }
     notes.push(...bs);
   }
 
   const all = [...blocks, ...margin, ...notes], warnings = [];
   if (!all.length) throw new ReadError("No text was found in this Word file.");
+  if (track) {
+    track.comments = readComments(await part("comments"), await part("commentsExtended"), track);
+    const others = ["sectPrChange", "tblPrChange", "tblGridChange", "trPrChange", "tcPrChange", "cellIns", "cellDel", "cellMerge"];
+    const n = others.reduce((sum, name) => sum + root.getElementsByTagNameNS(W, name).length, 0);
+    if (n) warnings.push(`${n} tracked change${n > 1 ? "s" : ""} to table or page settings ${n > 1 ? "are" : "is"} not listed. Look at ${n > 1 ? "them" : "it"} in Word.`);
+    if (seen.hidden) warnings.push("Has hidden text. Edits in it are not listed.");
+    return { blocks: all, warnings, type: "word", pages: hasRendered ? page.n : undefined };
+  }
   if (seen.changes) warnings.push("Has tracked changes. They were read as if all were accepted.");
   if (seen.comments) warnings.push("Has comments. They were not compared.");
   if (seen.hidden) warnings.push("Has hidden text. It was not compared.");
   if (seen.pictures) warnings.push(`Has ${seen.pictures} picture${seen.pictures > 1 ? "s" : ""} or drawing${seen.pictures > 1 ? "s" : ""}. Only their text boxes were compared.`);
   return { blocks: all, warnings, type: "word", pages: hasRendered ? page.n : undefined };
+}
+
+// Returns [{ text, author, date, done, replies, from, to }] in the file's order. from and to are { block, o }.
+function readComments(root, extended, track) {
+  const byPara = new Map(), all = [];
+  const extra = new Map([...(extended?.children || [])].map(n => {
+    const get = name => [...n.attributes].find(a => a.localName === name)?.value;
+    return [get("paraId"), { parent: get("paraIdParent"), done: get("done") === "1" }];
+  }));
+  for (const c of kids(root, "comment")) {
+    const id = val(c, "id"), ps = [...c.getElementsByTagNameNS(W, "p")];
+    const text = ps.map(p => [...p.getElementsByTagNameNS(W, "*")].map(n => n.localName === "t" ? n.textContent : n.localName === "tab" || n.localName === "br" ? " " : "").join("")).join("\n").trim();
+    const last = ps.at(-1), paraId = last && [...last.attributes].find(a => a.localName === "paraId")?.value;
+    const place = p => p?.spot.block ? { block: p.spot.block, o: p.o + p.spot.shift + (p.spot.block.shift || 0) } : null;
+    const ref = place(track.refs.get(id));
+    const comment = {
+      text, author: val(c, "author") || "", date: val(c, "date") || "", replies: [], done: !!extra.get(paraId)?.done,
+      from: place(track.starts.get(id)) || ref, to: place(track.ends.get(id)) || ref, parent: extra.get(paraId)?.parent,
+    };
+    byPara.set(paraId, comment);
+    all.push(comment);
+  }
+  return all.filter(c => {
+    const parent = c.parent && byPara.get(c.parent);
+    if (parent) parent.replies.push(c);
+    return !parent;
+  });
 }
 
 function readStyles(root) {
@@ -278,18 +326,28 @@ function readBlocks(container, sec, ctx) {
   const out = [];
   let cellRun = null; // inside a styled table: gives the style's text properties for a cell
   let row = 0; // a table inside a table cell belongs to the outer row
+  const track = ctx.track, changes = []; // the tracked changes that surround the current place, outermost first
+  const within = (type, node, walk, more) => { changes.push({ type, author: val(node, "author") || "", date: val(node, "date") || "", ...more }); walk(); changes.pop(); };
   const walk = node => {
     for (const c of node?.children || []) {
       switch (c.localName) {
         case "p": paragraph(c); break;
-        case "del": case "moveFrom": ctx.seen.changes = true; break;
+        case "ins": case "del": case "moveTo": case "moveFrom":
+          ctx.seen.changes = true;
+          if (track) within(c.localName, c, () => walk(c)); else if (c.localName === "ins" || c.localName === "moveTo") walk(c);
+          break;
+        case "commentRangeStart": track?.pending.push(val(c, "id")); break;
+        case "commentRangeEnd": if (track?.last) track.ends.set(val(c, "id"), track.last); break;
         case "tr":
-          if (kid(kid(c, "trPr"), "del")) { ctx.seen.changes = true; break; }
+          if (track) {
+            const change = kid(kid(c, "trPr"), "del") || kid(kid(c, "trPr"), "ins");
+            if (change) { within(change.localName, change, () => { row ||= ++ctx.rows.n; walk(c); row = 0; }, { row: ctx.rows.n + 1 }); break; }
+          } else if (kid(kid(c, "trPr"), "del")) { ctx.seen.changes = true; break; }
           if (!row) { row = ++ctx.rows.n; walk(c); row = 0; } else walk(c);
           break;
         case "AlternateContent": walk(kid(c, "Choice") || kid(c, "Fallback")); break;
         case "tbl": table(c); break;
-        case "tc": case "sdt": case "sdtContent": case "customXml": case "ins": case "moveTo": walk(c); break;
+        case "tc": case "sdt": case "sdtContent": case "customXml": walk(c); break;
       }
     }
   };
@@ -319,6 +377,10 @@ function readBlocks(container, sec, ctx) {
     const boxes = [], fields = [];
     let text = "", fmt = "";
     const pages = ctx.page.known ? [[0, ctx.page.n]] : undefined;
+    const marks = [], spot = { block: null, shift: 0 }; // only filled in when changes are tracked
+    const here = () => ({ spot, o: text.length });
+    let links = 0;
+    if (track) for (const id of track.pending.splice(0)) track.starts.set(id, here());
 
     const put = (s, props = {}) => {
       if (!s) return;
@@ -327,8 +389,11 @@ function readBlocks(container, sec, ctx) {
       if (props.hidden) { ctx.seen.hidden = true; return; }
       if (props.caps) s = s.toUpperCase();
       if (props.va === "superscript" && /^\d/.test(s) && !/[\s\u200A]$/.test(text)) s = SUPER_GAP + s;
+      const start = text.length;
       text += s;
-const { hidden, caps, ...look } = { ...PLAIN, ...props };
+      if (track && changes.length) marks.push({ ...changes.at(-1), s: start, e: text.length });
+      if (track && (links || fields.some(f => /^\s*HYPERLINK/i.test(f.instr || "")))) marks.push({ type: "link", s: start, e: text.length });
+      const { hidden, caps, ...look } = { ...PLAIN, ...props };
       if (look.font?.startsWith("theme:")) look.font = ctx.themeFonts[look.font.slice(6)];
       fmt += formatCode(look).repeat(s.length);
     };
@@ -338,11 +403,15 @@ const { hidden, caps, ...look } = { ...PLAIN, ...props };
       for (const c of node.children) {
         switch (c.localName) {
           case "r": run(c); break;
-          case "ins": case "moveTo": ctx.seen.changes = true; inline(c); break;
-          case "del": case "moveFrom": ctx.seen.changes = true; break;
-          case "commentRangeStart": ctx.seen.comments = true; break;
+          case "ins": case "del": case "moveTo": case "moveFrom":
+            ctx.seen.changes = true;
+            if (track) within(c.localName, c, () => inline(c)); else if (c.localName === "ins" || c.localName === "moveTo") inline(c);
+            break;
+          case "commentRangeStart": ctx.seen.comments = true; track?.starts.set(val(c, "id"), here()); break;
+          case "commentRangeEnd": track?.ends.set(val(c, "id"), here()); break;
+          case "hyperlink": links++; inline(c); links--; break;
           case "fldSimple": {
-            const f = { isPage: isPageField(val(c, "instr") || ""), result: true };
+            const f = { instr: val(c, "instr") || "", isPage: isPageField(val(c, "instr") || ""), result: true };
             fields.push(f); inline(c); fields.pop(); break;
           }
           case "t": put(c.textContent, pRun); break; // text inside an equation
@@ -358,7 +427,7 @@ const { hidden, caps, ...look } = { ...PLAIN, ...props };
       const props = { ...pRun, ...(charStyle ? ctx.styles.run(charStyle) : {}), ...readRunProps(rPr) };
       const piece = c => {
         switch (c.localName) {
-          case "t": put(c.textContent, props); break;
+          case "t": case "delText": put(c.textContent, props); break;
           case "tab": case "ptab": put("\t", props); break;
           case "cr": put("\n", props); break;
           case "br": put("\n", props); break;
@@ -367,7 +436,7 @@ const { hidden, caps, ...look } = { ...PLAIN, ...props };
           case "lastRenderedPageBreak":
             if (ctx.page.known) { ctx.page.n++; if (text.trim()) pages.push([text.length, ctx.page.n]); else pages[0][1] = ctx.page.n; }
             break;
-          case "commentReference": ctx.seen.comments = true; break;
+          case "commentReference": ctx.seen.comments = true; track?.refs.set(val(c, "id"), here()); break;
           case "fldChar": {
             const type = val(c, "fldCharType"), f = fields[fields.length - 1];
             if (type === "begin") fields.push({ instr: "" });
@@ -392,21 +461,32 @@ const { hidden, caps, ...look } = { ...PLAIN, ...props };
             const found = [...c.getElementsByTagNameNS(W, "txbxContent")]
               .filter(t => !closest(t.parentNode, "txbxContent", c) && !closest(t, "Fallback", c));
             boxes.push(...found);
-            if (!found.length) ctx.seen.pictures++;
+            if (!found.length) { ctx.seen.pictures++; if (track) put("[picture]", props); }
             break;
           }
         }
       };
+      const start = text.length;
       for (const c of r.children) piece(c);
+      const old = track && kid(rPr, "rPrChange");
+      if (old && text.length > start) {
+        const oldPr = kid(old, "rPr"), oldStyle = val(kid(oldPr, "rStyle"));
+        const before = { ...PLAIN, ...pRun, ...(oldStyle ? ctx.styles.run(oldStyle) : {}), ...readRunProps(oldPr) }, after = { ...PLAIN, ...props };
+        for (const p of [before, after]) if (p.font?.startsWith("theme:")) p.font = ctx.themeFonts[p.font.slice(6)];
+        const note = TEXT_PROPERTIES.filter(([key]) => (before[key] || "") !== (after[key] || "")).map(([key, , say]) => say(before[key], after[key])).join("; ");
+        if (note) marks.push({ type: "format", note, s: start, e: text.length, author: val(old, "author") || "", date: val(old, "date") || "" });
+      }
     };
 
     inline(p);
-    const lead = text.match(/^\s*/)[0].length, end = text.trimEnd().length;
+    // A tracked change can consist of the spaces at the end of a paragraph, so those are kept then.
+    const lead = track ? 0 : text.match(/^\s*/)[0].length, end = track ? text.length : text.trimEnd().length;
     const body = text.slice(lead, end);
     const own = kid(pPr, "numPr"), fromStyle = ctx.styles.num(styleId);
     const numId = val(kid(own, "numId")) ?? fromStyle?.numId;
     const ilvl = val(kid(own, "ilvl")) ?? fromStyle?.ilvl ?? null;
-    const markDeleted = kid(kid(pPr, "rPr"), "del") && !body;
+    const gone = marks.filter(m => m.type === "del" || m.type === "moveFrom").reduce((n, m) => n + m.e - m.s, 0);
+    const markDeleted = kid(kid(pPr, "rPr"), "del") && gone === body.length;
     const num = numId && numId !== "0" && !markDeleted ? ctx.numbering(numId, ilvl, styleId) : null;
     const label = num?.label && body ? num.label + " " : "";
     if (body) {
@@ -417,8 +497,28 @@ const { hidden, caps, ...look } = { ...PLAIN, ...props };
         group: row || undefined, bullet: num?.bullet, heading: ctx.styles.heading(styleId),
         pages: pages?.map(([o, n]) => [o ? Math.max(0, o - lead) + label.length : 0, n]),
       });
+      if (track) keepMarks(out.at(-1), label.length);
     }
     for (const b of boxes) walk(b);
+
+    function keepMarks(block, shift) {
+      for (const m of marks) { m.s += shift; m.e += shift; }
+      const old = kid(pPr, "pPrChange");
+      if (old) {
+        const oldPr = kid(old, "pPr"), oldStyle = val(kid(oldPr, "pStyle")) || ctx.styles.defaultParagraph;
+        const before = describeLayout({ ...ctx.styles.paragraph(oldStyle), ...readParagraphProps(oldPr) });
+        const after = describeLayout({ ...ctx.styles.paragraph(styleId), ...readParagraphProps(pPr) });
+        const notes = LAYOUT_PROPERTIES.flatMap(([key, name]) => { const c = layoutChange(key, before[key], after[key]); return c ? [`${name}: ${c[0]} → ${c[1]}`] : []; });
+        if (oldStyle !== styleId) notes.unshift(`Style: ${oldStyle || "none"} → ${styleId || "none"}`);
+        if (val(kid(kid(oldPr, "numPr"), "numId")) !== val(kid(own, "numId"))) notes.push("List numbering or bullets");
+        if (notes.length) marks.push({ type: "layout", note: notes.join("; "), s: 0, e: block.text.length, author: val(old, "author") || "", date: val(old, "date") || "" });
+      }
+      const mark = kid(pPr, "rPr"), end = kid(mark, "ins") || kid(mark, "del") || kid(mark, "moveTo") || kid(mark, "moveFrom");
+      if (end) block.end = { type: end.localName, author: val(end, "author") || "", date: val(end, "date") || "" };
+      block.marks = marks;
+      spot.block = block; spot.shift = shift;
+      track.last = { spot, o: body.length };
+    }
   }
 
   walk(container);
@@ -451,16 +551,20 @@ const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const BULLET = /^[•●○◦▪■□‣⁃➢\uF000-\uF0FF][\s\u200A]*/u;
 const LIST_START = /^(?:[•●○◦▪■□‣⁃➢\uF000-\uF0FF–-]\s|\(?(?:\d{1,3}(?:\.\d{1,3})*|[a-zA-Z]|[ivxIVX]{1,5})[.)]\s)/u;
 
-async function readPdf(data, hints) {
+export async function openPdf(data) {
   const lib = await loadPdfjs();
-  let pdf;
   try {
-    pdf = await lib.getDocument({ data: new Uint8Array(data), isEvalSupported: false, verbosity: 0, fontExtraProperties: true, wasmUrl: new URL("./vendor/wasm/", import.meta.url).href }).promise;
+    const pdf = await lib.getDocument({ data: new Uint8Array(data), isEvalSupported: false, verbosity: 0, fontExtraProperties: true, wasmUrl: new URL("./vendor/wasm/", import.meta.url).href }).promise;
+    return { lib, pdf };
   } catch (e) {
     if (e?.name === "PasswordException") throw new ReadError("This PDF is password-protected. Save a copy without the password, then add it again.");
     if (e?.name === "InvalidPDFException") throw new ReadError("This PDF is damaged and can't be opened.");
     throw e;
   }
+}
+
+async function readPdf(data, hints) {
+  const { lib, pdf } = await openPdf(data);
   const pages = [], scans = [], total = pdf.numPages;
   for (let n = 1; n <= total; n++) {
     const page = await pdf.getPage(n);
@@ -516,7 +620,7 @@ async function readPdf(data, hints) {
 }
 
 // Adds up the area that pictures cover, following the page's drawing commands.
-async function isMostlyImage(lib, page) {
+export async function isMostlyImage(lib, page) {
   const { fnArray, argsArray } = await page.getOperatorList();
   const O = lib.OPS, images = [O.paintImageXObject, O.paintInlineImageXObject, O.paintImageMaskXObject];
   const [x0, y0, x1, y1] = page.view, stack = [];
@@ -534,7 +638,7 @@ async function isMostlyImage(lib, page) {
   return covered > 0.4 * (x1 - x0) * (y1 - y0);
 }
 
-function listPages(ns) {
+export function listPages(ns) {
   const out = [];
   for (const n of ns) { const l = out[out.length - 1]; if (l && l[1] === n - 1) l[1] = n; else out.push([n, n]); }
   return out.map(([a, b]) => a === b ? a : `${a}–${b}`).join(", ");
